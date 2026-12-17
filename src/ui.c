@@ -247,7 +247,7 @@ void setup_view(HWND w) {
   ui.button = font(L"Bahnschrift", 15, 600);
   ui.edit = CreateSolidBrush(INPUT);
   const WCHAR *titles[] = {
-      L"",       L"",      L"",    L"Join room",  L"Room admin", L"Start video",
+      L"",       L"",      L"",    L"Join room",  L"Host a room", L"Start video",
       L"Unmute", L"Leave", L"Fit", L"Full screen"};
   for (int i = 1; i < CONTROL_COUNT; i++) {
     HWND control =

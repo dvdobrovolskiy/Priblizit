@@ -84,7 +84,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case ADMIN:
       ShellExecuteW(w, L"open",
-                    app.local_port ? L"http://127.0.0.1:8080/admin" : L"https://" ENDPOINT "/admin",
+                    app.local_port ? L"http://127.0.0.1:8080/register" : L"https://" ENDPOINT "/register",
                     NULL, NULL, SW_SHOWNORMAL);
       break;
     case FIT:

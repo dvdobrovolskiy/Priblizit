@@ -6,13 +6,23 @@ Priblizit is a small C11 video conferencing app for Windows 11 x64. One portable
 
 ## Host a call
 
-1. Open room admin. Sign in with the server administrator password. Signing in replaces the previous admin session.
+1. Select **Host a room** in the Windows app or [register on the website](https://priblizit.dobrovolskiy.com/register). Choose a display name and select **Continue** to open **My rooms**. There is no email, password or confirmation step for hosts.
 2. Enter a room name, then select **Create room**. Click the 32-character key to select it and copy it. Send only the room key to the participants.
 3. Each participant installs Priblizit or runs the portable executable, enters a name and the same key, then selects **Join room**. The download is unsigned. Windows may display a SmartScreen warning.
 4. Choose **Start video** and **Unmute** when ready. The app uses the first available webcam and the default audio devices. Use a headset to avoid feedback. Enable camera and microphone access for desktop apps in Windows privacy settings.
 5. Refresh the dashboard to see occupancy. **Replace key** disconnects all participants and invalidates their key. **End room** closes the room.
 
 There are 16 rooms with four seats each. Each room uses one shared, randomly generated 128-bit key. Anyone with the key can join and choose a display name. Rooms and admin sessions expire after eight hours. Restarting or updating the server clears them immediately. Key rotation preserves the original room deadline.
+
+## Host registration and superadmin access
+
+The browser remembers a host for 30 days using a random session cookie. Display names are unverified and can repeat. Each registration has its own room permissions. Signing out, clearing cookies or changing browsers means registering again. Entering the same name cannot restore access to an earlier registration. Guests with a session key can still join without registering.
+
+The password-protected [superadmin dashboard](https://priblizit.dobrovolskiy.com/admin) manages all rooms. Its [Registrations](https://priblizit.dobrovolskiy.com/admin/registrations) link shows registration numbers, names and UTC timestamps, newest first. Signing in replaces the previous superadmin session.
+
+Registration attempts, including invalid names, are limited to 5 per minute and 30 per hour per IPv4 address or IPv6 /64. The service also allows 60 attempts per minute across all addresses. Throttled requests receive HTTP 429 and a Retry-After header. Counters stay in memory and reset on restart. The limits apply to registration only.
+
+The relay stores names, timestamps and hashed session credentials in `registrations.dat`. Override the path with `PRIBLIZIT_REGISTRATIONS`. Docker Compose keeps the file in the private `registrations` volume across restarts. Keep the database outside public files and restrict access to backups. Only use `--proxy` behind a trusted reverse proxy that sets the final X-Forwarded-For address. The bundled Compose configuration leaves the relay port unpublished.
 
 ## Call controls
 
@@ -45,9 +55,17 @@ In PowerShell with CMake, Ninja and MSYS2 UCRT64 GCC installed, run the followin
 python -m pip install websockets==15.0.1 playwright pywin32
 python tests/check.py
 python tests/ui.py
+python tests/registration.py
 ```
 
 Run `make_installer.bat` with Inno Setup 6 installed to build `dist/PriblizitSetup.exe`. The client and installer both read the release number in `version.txt`. Setup installs per user, creates Start menu entries and offers an optional desktop shortcut. On a clean profile, run `tests/installer.ps1` with PowerShell 7.4 or newer to exercise install, launch and uninstall.
+
+The registration test runs on port 18089 with a temporary database. To check the throttle windows without waiting, run these commands from a UCRT64 shell.
+
+```sh
+gcc -D_WIN32_WINNT=0x0A00 -O2 tests/throttle.c src/registration.c -lbcrypt -o build/throttle.exe
+./build/throttle.exe
+```
 
 The Python packages are test dependencies only. The UI test uses installed Chrome. The checks launch temporary local services on loopback ports 18087 and 8080. The native probes exchange generated video and audio without opening capture devices. These checks do not cover webcam driver compatibility, real sound or echo.
 

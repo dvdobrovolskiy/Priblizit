@@ -8,6 +8,9 @@ services:
     env_file: .env
     networks: [infra_net]
     read_only: true
+    volumes:
+      - registrations:/data
+    init: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 96m
@@ -15,3 +18,5 @@ services:
 networks:
   infra_net:
     external: true
+volumes:
+  registrations:

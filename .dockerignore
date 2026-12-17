@@ -2,6 +2,8 @@
 !src
 src/*
 !src/server.c
+!src/registration.c
+!src/registration.h
 !src/protocol.h
 !src/web.h
 !dist

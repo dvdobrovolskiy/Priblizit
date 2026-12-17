@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "registration.h"
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -63,9 +64,11 @@ enum { ROOMS = 16, CLIENTS = 96, CAP = MAX_MEDIA + 32, QUEUE = 256 * 1024 };
 typedef struct {
   char key[KEY_LEN + 1], title[49];
   time_t until;
+  long owner;
 } Room;
 typedef struct {
   Socket fd;
+  char source[48];
   int active, dead, closing, seat, inlen, outlen, offset, partial, frames;
   time_t last, second;
   Room *room;
@@ -77,6 +80,7 @@ typedef struct {
 static Room rooms[ROOMS];
 static Peer *peers;
 static char session[KEY_LEN + 1];
+static char admin_csrf[KEY_LEN + 1];
 static time_t expires;
 static const char *password;
 static int production;
@@ -263,49 +267,144 @@ static void page(Peer *p) {
   reply(p, "200 OK", "Content-Type: text/html; charset=utf-8\r\n");
   queue(p, head, sizeof head - 1);
 }
-static void redirect(Peer *p) { reply(p, "303 See Other", "Location: /admin\r\n"); }
-static void dashboard(Peer *p, int auth) {
+static void redirect(Peer *p, int member) {
+  reply(p, "303 See Other", member ? "Location: /rooms\r\n" : "Location: /admin\r\n");
+}
+static void escape_name(char *out, const char *name) {
+  for (; *name; name++) {
+    const char *html = NULL;
+    if (*name == '<')
+      html = "&lt;";
+    if (*name == '>')
+      html = "&gt;";
+    if (*name == '&')
+      html = "&amp;";
+    if (html) {
+      strcpy(out, html);
+      out += strlen(html);
+    } else
+      *out++ = *name;
+  }
+  *out = 0;
+}
+static void signup_page(Peer *p, const char *error) {
+  if (error)
+    reply(p, "400 Bad Request", "Content-Type: text/html; charset=utf-8\r\n");
+  else
+    reply(p, "200 OK", "Content-Type: text/html; charset=utf-8\r\n");
+  queue(p, head, sizeof head - 1);
+  print(p,
+        "<main class='panel signup'><small>HOST REGISTRATION</small>"
+        "<h1>Choose your name</h1><p>Enter a display name to start hosting. No password, email or "
+        "confirmation required.</p>"
+        "<form method=post action=/register><label for=name>Display name</label>"
+        "<input id=name name=name autocomplete=nickname placeholder='Your name' required "
+        "maxlength=32 autofocus>"
+        "%s<button>Continue &rarr;</button></form>"
+        "<small>This browser remembers you for 30 days. The superadmin can see your name and "
+        "registration date.</small>"
+        "<footer>Already have a room key? <a href=/PriblizitSetup.exe>Download the "
+        "app</a></footer></main>",
+        error ? "<p role=alert>Use a visible name up to 64 UTF-8 bytes long.</p>" : "");
+}
+static void list_registrations(Peer *p, long before) {
   page(p);
-  if (!auth) {
-    print(p, "<main class=panel><h1>Room admin</h1><form class=row method=post action=/login>"
+  long total = registration_count();
+  long first = before > 0 && before <= total ? before - 1 : total;
+  long bottom = first > 25 ? first - 24 : 1;
+  print(p,
+        "<main class=panel><a href=/admin>&larr; Meeting rooms</a>"
+        "<h1>Registrations <em>%ld</em></h1><p>Names are unverified. Each registration has its own "
+        "number.</p>",
+        total);
+  if (!total)
+    print(p, "<article>No registrations yet.</article>");
+  for (long id = first; id >= bottom; id--) {
+    Registration row;
+    char name[NAME_BYTES * 5 + 1], date[48] = "";
+    if (!registration_read(id, &row)) {
+      print(p, "<p>Unable to read registration.</p>");
+      break;
+    }
+    escape_name(name, row.name);
+    time_t created = (time_t)atoll(row.created);
+    struct tm *utc = gmtime(&created);
+    if (utc)
+      strftime(date, sizeof date, "%Y-%m-%d %H:%M UTC", utc);
+    print(p, "<article><strong><bdi>%s</bdi></strong><span>#%ld &middot; %s</span></article>", name,
+          id, date);
+  }
+  print(p, "<footer><a href=/admin/registrations>Newest first</a>");
+  if (bottom > 1)
+    print(p, "<a href='/admin/registrations?before=%ld'>Older registrations &rarr;</a>", bottom);
+  print(p, "</footer></main>");
+}
+static void dashboard(Peer *p, int auth, const Member *member) {
+  page(p);
+  if (!auth && !member) {
+    print(p, "<main class=panel><h1>Superadmin</h1><form class=row method=post action=/login>"
              "<input name=password type=password placeholder='Admin password' aria-label='Admin "
              "password' autocomplete=current-password required>"
-             "<button>Sign in</button></form></main>");
+             "<button>Sign in</button></form><footer><a href=/register>Register as a host "
+             "&rarr;</a></footer></main>");
     return;
   }
+  const char *prefix = member ? "/rooms" : "", *csrf = member ? member->csrf : admin_csrf;
+  print(p, "<main class=panel>");
+  if (member) {
+    char name[NAME_BYTES * 5 + 1];
+    escape_name(name, member->record.name);
+    print(p, "<small>Signed in as <bdi>%s</bdi></small><h1>My rooms</h1>", name);
+  } else
+    print(p,
+          "<div class=row><strong>Superadmin</strong><a class=admin "
+          "href=/admin/registrations>Registrations (%ld) &rarr;</a></div><h1>Meeting rooms</h1>",
+          registration_count());
   print(p,
-        "<main class=panel><h1>Meeting rooms</h1><form class=row method=post action=/create>"
+        "<form class=row method=post action=%s/create>"
         "<input type=hidden name=csrf value=%s><input name=title placeholder='Room name' "
         "aria-label='Room name' maxlength=48 required>"
         "<button>Create room</button></form><small>Share the key only with your guests. Rooms "
         "expire after 8 hours or a server restart. Replacing a key disconnects everyone.</small>",
-        session);
+        prefix, csrf);
   int count = 0;
   for (int i = 0; i < ROOMS; i++) {
     Room *r = rooms + i;
-    if (!r->until)
+    if (!r->until || (member && r->owner != member->id))
       continue;
     count++;
     int used = 0;
     for (int j = 0; j < CLIENTS; j++)
       if (peers[j].room == r && !peers[j].dead)
         used++;
+    print(p, "<article><div><strong>%s</strong>", r->title);
+    if (!member && r->owner) {
+      Registration owner;
+      if (registration_read(r->owner, &owner)) {
+        char name[NAME_BYTES * 5 + 1];
+        escape_name(name, owner.name);
+        print(p, "<small>Host #%ld &middot; <bdi>%s</bdi></small>", r->owner, name);
+      }
+    }
     print(p,
-          "<article><div><strong>%s</strong><small>%d / 4 connected &middot; %ld min "
-          "left</small><code>%s</code></div>"
-          "<form method=post action=/manage class=row><input type=hidden name=csrf value=%s>"
+          "<small>%d / 4 connected &middot; %ld min left</small><code>%s</code></div>"
+          "<form method=post action=%s/manage class=row><input type=hidden name=csrf value=%s>"
           "<input type=hidden name=key value=%s><button class=plain name=act value=rotate>Replace "
           "key</button>"
           "<button class=end name=act value=end>End room</button></form></article>",
-          r->title, used, (long)((r->until - time(NULL) + 59) / 60), r->key, session, r->key);
+          used, (long)((r->until - time(NULL) + 59) / 60), r->key, prefix, csrf, r->key);
   }
   if (!count)
     print(p, "<article>No active rooms. Create one to get a session key.</article>");
-  print(
-      p,
-      "<footer><a href=/admin>Refresh rooms</a><form method=post action=/logout><input type=hidden "
-      "name=csrf value=%s><button class=plain>Sign out</button></form></footer></main>",
-      session);
+  if (member)
+    print(p, "<p>Open <a href=/PriblizitSetup.exe>Priblizit for Windows</a> and paste your session "
+             "key to join. Your camera and microphone start off.</p>"
+             "<small>Signing out or clearing cookies removes your access to these rooms. A name "
+             "alone cannot restore access.</small>");
+  print(p,
+        "<footer><a href=%s>Refresh rooms</a><form method=post action=%s/logout><input type=hidden "
+        "name=csrf value=%s><button class=plain>Sign out</button></form></footer></main>",
+        member ? "/rooms" : "/admin", prefix, csrf);
 }
 /* Return a bounded, decoded application/x-www-form-urlencoded field. */
 static int field(const char *body, const char *key, char *dst, int cap) {
@@ -339,8 +438,50 @@ static int field(const char *body, const char *key, char *dst, int cap) {
   }
   return 0;
 }
-static void post(Peer *p, char *path, const char *body, int auth) {
+static void registration_post(Peer *p, const char *body, Member *user, const char *source) {
+  char extra[256];
+  int seconds = throttle_registration(source, time(NULL));
+  if (seconds) {
+    snprintf(extra, sizeof extra, "Content-Type: text/html; charset=utf-8\r\nRetry-After: %d\r\n",
+             seconds);
+    reply(p, "429 Too Many Requests", extra);
+    queue(p, head, sizeof head - 1);
+    print(p,
+          "<main class=panel><h1>Please wait</h1><p>Too many registration attempts. Try again in "
+          "%d seconds.</p><a href=/register>Back to registration</a></main>",
+          seconds);
+    return;
+  }
+  char name[256];
+  if (!field(body, "name", name, sizeof name) || !clean_name(name)) {
+    signup_page(p, "invalid");
+    return;
+  }
+  char secret[KEY_LEN + 1];
+  memset(user, 0, sizeof *user);
+  strcpy(user->record.name, name);
+  issue(secret);
+  if (!register_member(user, secret)) {
+    reply(p, "503 Service Unavailable", "");
+    print(p, "Unable to save registration. Please try again later.");
+    return;
+  }
+  snprintf(extra, sizeof extra,
+           "Location: /rooms\r\nSet-Cookie: pz_host=%ld.%s; Path=/; HttpOnly; SameSite=Lax; "
+           "Max-Age=2592000%s\r\n",
+           user->id, secret, production ? "; Secure" : "");
+  reply(p, "303 See Other", extra);
+}
+static void post(Peer *p, char *path, const char *body, int auth, Member *user,
+                 const char *source) {
   char val[512];
+  if (!strcmp(path, "/register")) {
+    if (user->id)
+      redirect(p, 1);
+    else
+      registration_post(p, body, user, source);
+    return;
+  }
   if (!strcmp(path, "/login")) {
     static time_t window;
     static int failures;
@@ -361,6 +502,7 @@ static void post(Peer *p, char *path, const char *body, int auth) {
     }
     failures = 0;
     issue(session);
+    issue(admin_csrf);
     expires = time(NULL) + 8 * 3600;
     char extra[256];
     snprintf(extra, sizeof extra,
@@ -370,14 +512,30 @@ static void post(Peer *p, char *path, const char *body, int auth) {
     reply(p, "303 See Other", extra);
     return;
   }
-  if (!auth || !field(body, "csrf", val, sizeof val) || !equal(val, session)) {
+  /* Separate routes so a superadmin can use a host profile in the same browser
+     without giving a member action the superadmin's authority. */
+  int member = !strncmp(path, "/rooms/", 7);
+  if (member)
+    path += 6;
+  const char *csrf = member ? user->csrf : admin_csrf;
+  if (!(member ? user->id > 0 : auth) || !field(body, "csrf", val, sizeof val) ||
+      !equal(val, csrf)) {
     reply(p, "403 Forbidden", "");
     return;
   }
   if (!strcmp(path, "/logout")) {
-    expires = 0;
-    session[0] = 0;
-    reply(p, "303 See Other", "Location: /admin\r\nSet-Cookie: pz=; Path=/; Max-Age=0\r\n");
+    if (member) {
+      if (!sign_out_member(user->id)) {
+        reply(p, "503 Service Unavailable", "");
+        return;
+      }
+      reply(p, "303 See Other",
+            "Location: /register\r\nSet-Cookie: pz_host=; Path=/; HttpOnly; Max-Age=0\r\n");
+    } else {
+      expires = 0;
+      session[0] = 0;
+      reply(p, "303 See Other", "Location: /admin\r\nSet-Cookie: pz=; Path=/; Max-Age=0\r\n");
+    }
     return;
   }
   if (!strcmp(path, "/create") && field(body, "title", val, 49)) {
@@ -389,9 +547,10 @@ static void post(Peer *p, char *path, const char *body, int auth) {
     for (int i = 0; i < ROOMS; i++)
       if (!rooms[i].until) {
         strcpy(rooms[i].title, val);
+        rooms[i].owner = member ? user->id : 0;
         issue(rooms[i].key);
         rooms[i].until = time(NULL) + 8 * 3600;
-        redirect(p);
+        redirect(p, member);
         return;
       }
     reply(p, "409 Conflict", "");
@@ -400,7 +559,7 @@ static void post(Peer *p, char *path, const char *body, int auth) {
   }
   if (!strcmp(path, "/manage") && field(body, "key", val, sizeof val)) {
     for (int i = 0; i < ROOMS; i++)
-      if (rooms[i].until && equal(val, rooms[i].key)) {
+      if (rooms[i].until && (!member || rooms[i].owner == user->id) && equal(val, rooms[i].key)) {
         if (!field(body, "act", val, sizeof val))
           goto invalid;
         if (!strcmp(val, "rotate")) {
@@ -412,7 +571,7 @@ static void post(Peer *p, char *path, const char *body, int auth) {
           end_room(rooms + i);
         else
           goto invalid;
-        redirect(p);
+        redirect(p, member);
         return;
       }
   }
@@ -465,6 +624,22 @@ static void upgrade(Peer *p, const char *key, const char *token) {
   p->seat = id;
   p->room = r;
 }
+/* Caddy appends the verified peer at the right edge. Never key the
+   limiter on a client-supplied prefix or trust these headers in local mode. */
+static void forwarded_source(char *dest, const char *value) {
+  const char *last = strrchr(value, ',');
+  const char *address = last ? last + 1 : value;
+  while (*address == ' ' || *address == '\t')
+    address++;
+  unsigned char bytes[16];
+  if (inet_pton(AF_INET, address, bytes) == 1)
+    inet_ntop(AF_INET, bytes, dest, 48);
+  else if (inet_pton(AF_INET6, address, bytes) == 1) {
+    /* Count rotating IPv6 privacy addresses in the same /64 together. */
+    memset(bytes + 8, 0, 8);
+    inet_ntop(AF_INET6, bytes, dest, 48);
+  }
+}
 static void http(Peer *p) {
   char *req = (char *)p->input;
   req[p->inlen] = 0;
@@ -488,7 +663,9 @@ static void http(Peer *p) {
     return;
   }
   char *key = NULL, *token = NULL;
-  int auth = 0, length = 0, ws = 0;
+  int auth = 0, length = 0, ws = 0, cross_site = 0;
+  char host_cookie[64] = {0}, source[48];
+  strcpy(source, p->source);
   while ((line = strtok(NULL, "\r\n"))) {
     char *v = strchr(line, ':');
     if (!v)
@@ -512,11 +689,22 @@ static void http(Peer *p) {
       ws = 1;
     if (!strcasecmp(line, "Authorization"))
       token = v;
-    if (!strcasecmp(line, "Cookie") && expires > time(NULL)) {
+    if (production && !strcasecmp(line, "X-Forwarded-For"))
+      forwarded_source(source, v);
+    if (!strcasecmp(line, "Sec-Fetch-Site") && !strcasecmp(v, "cross-site"))
+      cross_site = 1;
+    if (!strcasecmp(line, "Cookie")) {
       for (char *q = v; q && *q;) {
         while (*q == ' ')
           q++;
-        if (!strncmp(q, "pz=", 3) && strcspn(q + 3, ";") == KEY_LEN &&
+        if (!strncmp(q, "pz_host=", 8)) {
+          size_t n = strcspn(q + 8, ";");
+          if (n < sizeof host_cookie) {
+            memcpy(host_cookie, q + 8, n);
+            host_cookie[n] = 0;
+          }
+        }
+        if (expires > time(NULL) && !strncmp(q, "pz=", 3) && strcspn(q + 3, ";") == KEY_LEN &&
             !memcmp(q + 3, session, KEY_LEN))
           auth = 1;
         q = strchr(q, ';');
@@ -528,16 +716,38 @@ static void http(Peer *p) {
   if (p->inlen < hlen + length)
     return;
   req[hlen + length] = 0;
-  if (!strcmp(method, "POST"))
-    post(p, path, req + hlen, auth);
-  else if (strcmp(method, "GET"))
+  Member user = {0};
+  if (host_cookie[0])
+    identify_member(&user, host_cookie);
+  if (!strcmp(method, "POST")) {
+    if (cross_site)
+      reply(p, "403 Forbidden", "");
+    else
+      post(p, path, req + hlen, auth, &user, source);
+  } else if (strcmp(method, "GET"))
     reply(p, "405 Method Not Allowed", "");
   else if (!strcmp(path, "/") || !strncmp(path, "/?", 2)) {
     page(p);
     queue(p, landing, sizeof landing - 1);
+  } else if (!strcmp(path, "/register")) {
+    if (user.id)
+      redirect(p, 1);
+    else
+      signup_page(p, NULL);
+  } else if (!strcmp(path, "/rooms")) {
+    if (!user.id)
+      reply(p, "303 See Other", "Location: /register\r\n");
+    else
+      dashboard(p, 0, &user);
   } else if (!strcmp(path, "/admin"))
-    dashboard(p, auth);
-  else if (!strcmp(path, "/health")) {
+    dashboard(p, auth, NULL);
+  else if (!strcmp(path, "/admin/registrations") ||
+           !strncmp(path, "/admin/registrations?before=", 28)) {
+    if (!auth)
+      reply(p, "403 Forbidden", "");
+    else
+      list_registrations(p, strlen(path) > 28 ? strtol(path + 28, NULL, 10) : 0);
+  } else if (!strcmp(path, "/health")) {
     reply(p, "200 OK", "");
     print(p, "ok");
   } else if ((!strcmp(path, "/PriblizitSetup.exe") || !strcmp(path, "/Priblizit.exe")) &&
@@ -599,6 +809,47 @@ static void io(Peer *p, int events, time_t now) {
     }
   }
 }
+#ifndef _WIN32
+/* One-time handoff for a running pre-registration relay. The operator supplies
+   the original expiration, key and title separated by tabs in the private
+   data volume. Never persist these keys as part of the registration list. */
+static int import_legacy_rooms(void) {
+  const char *path = "/data/rooms.once";
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return errno == ENOENT;
+  char line[160];
+  int count = 0;
+  while (fgets(line, sizeof line, f)) {
+    char *end = NULL;
+    long long expiry = strtoll(line, &end, 10);
+    if (count >= ROOMS || end == line || *end != '\t')
+      goto bad;
+    char *key = end + 1;
+    if (strspn(key, "0123456789abcdef") != KEY_LEN || key[KEY_LEN] != '\t')
+      goto bad;
+    key[KEY_LEN] = 0;
+    char *title = key + KEY_LEN + 1;
+    title[strcspn(title, "\r\n")] = 0;
+    if (!*title || strlen(title) >= sizeof rooms[0].title || strpbrk(title, "<>&\"'\t") ||
+        expiry > time(NULL) + 8 * 3600)
+      goto bad;
+    if (expiry <= time(NULL))
+      continue;
+    Room *r = &rooms[count++];
+    strcpy(r->key, key);
+    strcpy(r->title, title);
+    r->until = (time_t)expiry;
+  }
+  if (ferror(f))
+    goto bad;
+  fclose(f);
+  return remove(path) == 0;
+bad:
+  fclose(f);
+  return 0;
+}
+#endif
 int server(int port, int external) {
   password = getenv("PRIBLIZIT_ADMIN");
   production = external;
@@ -628,12 +879,22 @@ int server(int port, int external) {
     perror("listen");
     return 2;
   }
+  if (!registrations_open()) {
+    fprintf(stderr, "Cannot open registration database.\n");
+    return 2;
+  }
   nonblock(listener);
   /* The desktop process also contains this server. Reserve its queues only
      when running in server mode. */
   peers = calloc(CLIENTS, sizeof *peers);
   if (!peers)
     return 2;
+#ifndef _WIN32
+  if (external && !import_legacy_rooms()) {
+    fprintf(stderr, "Unable to import legacy rooms.\n");
+    return 2;
+  }
+#endif
   for (;;) {
     struct pollfd fds[CLIENTS + 1] = {{listener, POLLIN, 0}};
     Peer *map[CLIENTS + 1];
@@ -663,7 +924,9 @@ int server(int port, int external) {
       if (fds[i].revents && !map[i]->dead)
         io(map[i], fds[i].revents, now);
     if (fds[0].revents & POLLIN) {
-      Socket fd = accept(listener, NULL, NULL);
+      struct sockaddr_in remote = {0};
+      socklen_t remote_len = sizeof remote;
+      Socket fd = accept(listener, (struct sockaddr *)&remote, &remote_len);
       if (fd == BAD)
         continue;
       Peer *p = peers;
@@ -679,6 +942,7 @@ int server(int port, int external) {
       memset(p, 0, offsetof(Peer, input));
       p->name[0] = 0;
       p->download = NULL;
+      inet_ntop(AF_INET, &remote.sin_addr, p->source, sizeof p->source);
       p->fd = fd;
       p->active = 1;
       p->last = now;
