@@ -109,5 +109,8 @@ static const char landing[] =
     "key from your host.</p></section>"
     "<section><b>03</b><h2>Start talking</h2><p>Turn on your camera and microphone when "
     "you&rsquo;re ready. Use headphones to prevent echo.</p></section></div></main>"
+    "<small>During calls the app sends performance counters with a random client ID and room "
+    "number every five seconds. Diagnostics exclude media, names and session keys. "
+    "<a href='https://github.com/dvdobrovolskiy/Priblizit#video-diagnostics'>Details and opt-out</a></small>"
     "<footer>Priblizit <a href='https://github.com/dvdobrovolskiy/Priblizit'>Source on GitHub</a>"
     "<a href=/rooms>My rooms &rarr;</a></footer>";

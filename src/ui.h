@@ -7,6 +7,7 @@ typedef struct {
   HBRUSH edit;
   HDC buffer;
   HBITMAP bitmap, original;
+  DWORD *pixels;
   int width, height, dpi, busy, fullscreen, fit;
   WINDOWPLACEMENT saved;
   ULONGLONG started;

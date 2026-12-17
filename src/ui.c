@@ -337,26 +337,50 @@ static void frame(HDC dc, RECT r, Frame *image) {
     dh = h;
     dw = MulDiv(h, WIDTH, HEIGHT);
   }
-  BITMAPINFO info = {0};
-  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  info.bmiHeader.biWidth = WIDTH;
-  info.bmiHeader.biHeight = -HEIGHT;
-  info.bmiHeader.biPlanes = 1;
-  info.bmiHeader.biBitCount = 24;
-  int saved = SaveDC(dc);
-  IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
   if (ui.fit)
     fill(dc, r, BG);
-  StretchDIBits(dc, r.left + (w - dw) / 2, r.top + (h - dh) / 2, dw, dh, 0, 0, WIDTH, HEIGHT, image,
-                &info, DIB_RGB_COLORS, SRCCOPY);
-  RestoreDC(dc, saved);
+  if (dw <= 0 || dh <= 0)
+    return;
+  int ox = r.left + (w - dw) / 2, oy = r.top + (h - dh) / 2;
+  int left = max(ox, r.left), top = max(oy, r.top);
+  int right = min(ox + dw, r.right), bottom = min(oy + dh, r.bottom);
+  left = max(0, left);
+  top = max(0, top);
+  right = min(ui.width, right);
+  bottom = min(ui.height, bottom);
+  if (left >= right || top >= bottom)
+    return;
+  /* Flush GDI before writing
+     pixels directly, then reuse repeated scanlines when magnifying. */
+  GdiFlush();
+  int last = -1;
+  for (int y = top; y < bottom; y++) {
+    int sy = (y - oy) * HEIGHT / dh;
+    DWORD *out = ui.pixels + (size_t)y * ui.width + left;
+    if (sy == last) {
+      memcpy(out, out - ui.width, (right - left) * sizeof *out);
+      continue;
+    }
+    last = sy;
+    const BYTE *row = image->bgr[sy];
+    unsigned step = (WIDTH << 16) / dw;
+    unsigned src = (left - ox) * step;
+    for (int x = left; x < right; x++, src += step) {
+      const BYTE *p = row + (src >> 16) * 3;
+      *out++ = p[0] | p[1] << 8 | p[2] << 16;
+    }
+  }
 }
-static void tile(HDC dc, int id, RECT r, int inset) {
-  Tile *t = &app.tiles[id];
+typedef struct {
+  WCHAR name[NAME_BYTES + 1];
+  Frame *frame;
+} DisplayTile;
+
+static void tile(HDC dc, DisplayTile *t, int id, RECT r, int inset) {
   int self = id == SEATS;
   int w = r.right - r.left, h = r.bottom - r.top;
-  if (t->video && (!self || app.cam))
-    frame(dc, r, &t->frame);
+  if (t->frame && (!self || app.cam))
+    frame(dc, r, t->frame);
   else {
     fill(dc, r, INPUT);
     int x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2;
@@ -396,10 +420,27 @@ static void tile(HDC dc, int id, RECT r, int inset) {
 static void draw_call(HDC dc) {
   int w = ui.width, h = ui.height;
   fill(dc, rect(0, 0, w, h), BG);
+  /* Swap only on the UI thread. The producers always write the back
+     buffer, so scaling and drawing never block capture or reception. */
+  DisplayTile display[SEATS + 1];
+  WCHAR room[96];
   EnterCriticalSection(&app.lock);
+  wcscpy(room, app.room);
+  for (int i = 0; i <= SEATS; i++) {
+    Tile *t = &app.tiles[i];
+    if (t->dirty) {
+      Frame *prev = t->shown;
+      t->shown = t->frame;
+      t->frame = prev;
+      t->dirty = 0;
+    }
+    wcscpy(display[i].name, t->name);
+    display[i].frame = t->video ? t->shown : NULL;
+  }
+  LeaveCriticalSection(&app.lock);
   int slots[SEATS + 1], n = 0;
   for (int i = 0; i < SEATS; i++)
-    if (app.tiles[i].name[0])
+    if (display[i].name[0])
       slots[n++] = i;
   int total = n + 1;
   int pip = n == 1 || n == 2;
@@ -414,15 +455,13 @@ static void draw_call(HDC dc) {
       cell.left += px(2);
     if (row)
       cell.top += px(2);
-    tile(dc, slots[i], cell, 0);
+    tile(dc, &display[slots[i]], slots[i], cell, 0);
   }
   if (pip) {
     int width = min(min(w / 4, px(264)), h / 2), height = width * HEIGHT / WIDTH;
-    tile(dc, SEATS, rect(w - width - px(14), h - height - px(14), width, height), 1);
+    tile(dc, &display[SEATS], SEATS, rect(w - width - px(14), h - height - px(14), width, height),
+         1);
   }
-  WCHAR room[96];
-  wcscpy(room, app.room);
-  LeaveCriticalSection(&app.lock);
   RECT bar = dock();
   fill(dc, bar, PANEL);
   border(dc, bar, EDGE);
@@ -472,14 +511,33 @@ void paint(HWND w, HDC target) {
     discard_buffer();
   if (!ui.buffer) {
     ui.buffer = CreateCompatibleDC(target);
-    ui.bitmap = CreateCompatibleBitmap(target, ui.width, ui.height);
+    BITMAPINFO info = {0};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = ui.width;
+    info.bmiHeader.biHeight = -ui.height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    ui.bitmap = CreateDIBSection(target, &info, DIB_RGB_COLORS, (void **)&ui.pixels, NULL, 0);
+    if (!ui.bitmap || !ui.buffer) {
+      if (ui.bitmap)
+        DeleteObject(ui.bitmap);
+      if (ui.buffer)
+        DeleteDC(ui.buffer);
+      ui.buffer = NULL;
+      return;
+    }
     ui.original = SelectObject(ui.buffer, ui.bitmap);
   }
+  LONGLONG start = ticks();
   if (ui.busy)
     draw_call(ui.buffer);
   else
     draw_lobby(ui.buffer);
   BitBlt(target, 0, 0, ui.width, ui.height, ui.buffer, 0, 0, SRCCOPY);
+  if (ui.busy) {
+    measure(PAINT_US, start);
+    InterlockedIncrement(&app.metrics[PAINTS]);
+  }
 }
 void destroy_view(void) {
   discard_buffer();

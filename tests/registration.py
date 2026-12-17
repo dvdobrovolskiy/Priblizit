@@ -56,6 +56,7 @@ def check(db):
         admin, host, stranger = Browser(), Browser(), Browser()
         listing = '/superadmin/registrations'
         host.request(listing, 403)
+        host.request('/superadmin/diagnostics', 403)
         for path in ('/', '/register', '/rooms'):
             public = host.request(path)
             assert '/superadmin' not in public and '/admin' not in public
@@ -71,6 +72,7 @@ def check(db):
         assert 'Юлия &lt;b&gt;&amp;' in home
         assert 'My rooms' in host.request('/register', name='Duplicate post')
         host.request(listing, 403)
+        host.request('/superadmin/diagnostics', 403)
         host.request('/superadmin/create', 403, csrf=csrf(home), title='Forbidden')
         host.request('/rooms/create', 403, csrf='x', title='Forbidden')
         rooms = host.request('/rooms/create', csrf=csrf(home), title='Project meeting')

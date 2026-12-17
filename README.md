@@ -42,10 +42,21 @@ Video fills the window by default. **Fit** displays the entire frame with margin
 
 The toolbar, meeting timer and name labels are drawn over the video. The Windows interface uses native controls and buffered GDI drawing, inspired by the rd desktop client.
 
+## Video diagnostics
+
+Every five seconds during a call, the app sends a fixed-size performance report on the existing call connection. The relay attaches the authenticated room number, seat and UTC receipt time. The Windows app generates a random 128-bit client ID per Windows user under `HKCU\Software\Priblizit`. This ID is self-reported and cannot prove identity. Local test instances use separate temporary IDs. No names, IP addresses, session keys, camera images, audio or arbitrary log text are included in these reports.
+
+Open **Video diagnostics** from the superadmin dashboard to see the last 128 KiB of reports. Search for `room=` or `client=` to follow a call. The private Docker volume holds up to 8 MiB in `registrations.dat.video.log`. Windows stores up to 1 MiB in `%LOCALAPPDATA%\Priblizit\video.log`. Each file starts over at its size limit. Set the environment variable `PRIBLIZIT_NO_DIAGNOSTICS=1` before launching the app to disable local reports and uploads.
+
+- `capture_fps`, `send_fps` and `paint_fps` show local throughput. `receive_fps` is the sum of incoming streams. `rx_frames` counts frames from each of the four seats in order.
+- `replaced`, `rx_replaced` and `relay_drops` count stale frames skipped during sending, decoding and relay delivery. The relay supplies its own drop count in the server log. The decoder pauses in the tray.
+- `rtt_ms` is the most recent heartbeat round trip. `max_gap_ms` measures the longest gap between frames from one seat. The report includes video bandwidth and camera, encoding and decoding errors.
+- Timing values ending in `_us` are per-frame averages in microseconds. Divide `cpu_ms` by `ms` to estimate the number of logical CPU cores used by the process during that sample.
+
 ## Design and limits
 
 - The Windows executable uses Win32, GDI, Media Foundation, Windows Imaging Component, WinMM, WinHTTP and BCrypt. It has no bundled third-party runtime. Windows N editions require the media components.
-- Video uses independent 480 × 360 JPEG frames at up to 12.5 fps. Voice uses 16 kHz mono PCM in 40 ms blocks. A single latest-frame slot and bounded queues limit buffering. The network thread attempts to reconnect after interruptions.
+- Video uses independent 480 × 360 JPEG frames at up to 30 fps. The actual frame rate depends on the camera and network. Voice uses 16 kHz mono PCM in 40 ms blocks. The GUI, capture and encoding, WebSocket receive, outgoing media and video decoding run on separate threads. Each seat gets one pending JPEG. The decoder rotates between seats and hands off reusable buffers to the renderer. Client log writes use the Windows thread pool. The Linux relay uses a separate writer and a bounded nonblocking pipe. The network thread attempts to reconnect after interruptions.
 - The server forwards media without transcoding or recording. Caddy terminates TLS. The proxy and relay can access media in transit. Calls have no end-to-end encryption. The relay uses a private Docker network with no published port.
 - Bandwidth depends on image complexity. Each participant receives a separate stream from every other sender. This phase has no acoustic echo cancellation, adaptive bitrate, device selection, recording, screen sharing or browser calling.
 - The Linux server links OpenSSL libcrypto for OS-backed randomness and the WebSocket handshake. The desktop UI, devices and client transport currently require Windows. Linux and macOS desktop clients are future work. The portable protocol definitions live in `src/protocol.h`.
@@ -73,7 +84,9 @@ gcc -D_WIN32_WINNT=0x0A00 -O2 tests/throttle.c src/registration.c -lbcrypt -o bu
 ./build/throttle.exe
 ```
 
-The Python packages are test dependencies only. The UI test uses installed Chrome. The checks launch temporary local services on loopback ports 18087 and 8080. The native probes exchange generated video and audio without opening capture devices. These checks do not cover webcam driver compatibility, real sound or echo.
+The Python packages are test dependencies only. The UI test uses installed Chrome. The checks launch temporary local services on loopback ports 18087 and 8080. The native probes exchange generated video and audio without opening capture devices. These checks do not cover real sound or echo.
+
+For an opt-in webcam benchmark run `python tests/camera.py --camera --mixed`. The test uses loopback only. Three native clients and an observer measure received frames and frame gaps. A fourth native client then replaces the observer. One source uses the real camera and three use generated moving patterns. The test verifies decoding, painting, client IDs, room IDs and periodic local and server logs. The microphone stays off and the test saves no media. Omit `--mixed` for one camera with three receivers.
 
 To host locally, start the server from the directory containing the Windows executable, then run one or more local clients.
 

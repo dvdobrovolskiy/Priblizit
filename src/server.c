@@ -1,4 +1,8 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "protocol.h"
+#include "diagnostics.h"
 #include "registration.h"
 #include <stdio.h>
 #include <stddef.h>
@@ -39,6 +43,7 @@ static void random_bytes(unsigned char *p, int n) {
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <strings.h>
 #include <unistd.h>
@@ -72,7 +77,9 @@ typedef struct {
   Socket fd;
   char source[48];
   int active, dead, closing, seat, inlen, outlen, offset, partial, frames;
-  time_t last, second;
+  time_t last, second, last_report;
+  unsigned dropped;
+  unsigned char client_id[ID_BYTES];
   Room *room;
   unsigned char input[CAP], msg[CAP], out[QUEUE];
   char name[NAME_BYTES + 1];
@@ -127,8 +134,10 @@ static void print(Peer *p, const char *fmt, ...) {
 }
 static void message(Peer *p, int type, int seat, const void *payload, int n) {
   /* Leave capacity for audio and control messages when a link falls behind. */
-  if (type == 'V' && p->outlen > MAX_MEDIA)
+  if (type == 'V' && p->outlen > MAX_MEDIA) {
+    p->dropped++;
     return;
+  }
   unsigned char h[12] = {0x82};
   int len = n + 2, i = 2;
   if (len < 126)
@@ -179,6 +188,70 @@ static void end_room(Room *r) {
       p->dead = 1;
   memset(r, 0, sizeof *r);
 }
+static char log_path[4120];
+static void append_report(const char *line) {
+  FILE *out = fopen(log_path, "ab");
+  if (!out)
+    return;
+  if (!fseek(out, 0, SEEK_END) && ftell(out) > 8 * 1024 * 1024 - LOG_LINE) {
+    fclose(out);
+    out = fopen(log_path, "wb");
+    if (!out)
+      return;
+  }
+  fputs(line, out);
+  fclose(out);
+}
+
+#ifndef _WIN32
+/* Linux relay. A nonblocking pipe keeps slow storage out of the media
+   loop. Every line fits in one atomic pipe write, even under pressure. */
+static int log_pipe[2] = {-1, -1};
+static void *logger(void *unused) {
+  (void)unused;
+  FILE *in = fdopen(log_pipe[0], "r");
+  char line[LOG_LINE];
+  if (in) {
+    while (fgets(line, sizeof line, in))
+      append_report(line);
+    fclose(in);
+  }
+  return NULL;
+}
+static void start_logger(void) {
+  pthread_t thread;
+  if (pipe(log_pipe) != 0)
+    return;
+  if (fcntl(log_pipe[1], F_SETFL, O_NONBLOCK) != 0 ||
+      pthread_create(&thread, NULL, logger, NULL) != 0) {
+    close(log_pipe[0]);
+    close(log_pipe[1]);
+    log_pipe[1] = -1;
+    return;
+  }
+  pthread_detach(thread);
+}
+#endif
+
+static void report(Peer *p, const unsigned char *data, int n) {
+  time_t now = time(NULL);
+  if (n != REPORT_SIZE || data[0] != 1 || now - p->last_report < 4)
+    return;
+  if (p->last_report && memcmp(p->client_id, data + 1, ID_BYTES))
+    return;
+  memcpy(p->client_id, data + 1, ID_BYTES);
+  p->last_report = now;
+  char line[LOG_LINE];
+  format_report(line, p->room->id, p->seat, data, p->dropped);
+  p->dropped = 0;
+#ifdef _WIN32
+  append_report(line);
+#else
+  if (log_pipe[1] >= 0 && write(log_pipe[1], line, strlen(line)) < 0)
+    return;
+#endif
+}
+
 static void dispatch(Peer *p, unsigned char *m, int n) {
   if (n < 1) {
     p->dead = 1;
@@ -205,6 +278,9 @@ static void dispatch(Peer *p, unsigned char *m, int n) {
         message(p, 'N', q->seat, q->name, (int)strlen(q->name));
   } else if (!p->name[0]) {
     p->dead = 1;
+    return;
+  } else if (type == 'D') {
+    report(p, m, n);
     return;
   } else if (type == 'H' && !n) {
     message(p, 'H', p->seat, NULL, 0);
@@ -358,6 +434,25 @@ static void list_registrations(Peer *p, long before) {
           bottom);
   print(p, "</footer></main>");
 }
+/* Serve a bounded tail as plain text, never interpret it as HTML. */
+static void diagnostics(Peer *p) {
+  reply(p, "200 OK", "Content-Type: text/plain; charset=utf-8\r\nX-Robots-Tag: noindex\r\n");
+  FILE *in = fopen(log_path, "rb");
+  if (!in) {
+    print(p, "No video diagnostics yet.\n");
+    return;
+  }
+  char line[LOG_LINE];
+  if (!fseek(in, 0, SEEK_END) && ftell(in) > 128 * 1024) {
+    if (!fseek(in, -128 * 1024, SEEK_END))
+      fgets(line, sizeof line, in);
+  } else
+    rewind(in);
+  while (fgets(line, sizeof line, in) && !p->dead)
+    queue(p, line, (int)strlen(line));
+  fclose(in);
+}
+
 static void dashboard(Peer *p, int auth, const Member *member) {
   render_page(p, member == NULL);
   if (!auth && !member) {
@@ -378,11 +473,12 @@ static void dashboard(Peer *p, int auth, const Member *member) {
     escape_name(name, member->record.name);
     print(p, "<small>Signed in as <bdi>%s</bdi></small><h1>My rooms</h1>", name);
   } else
-    print(
-        p,
-        "<div class=row><strong>Superadmin</strong><a class=navlink "
-        "href=/superadmin/registrations>Registrations (%ld) &rarr;</a></div><h1>Meeting rooms</h1>",
-        registration_count());
+    print(p,
+          "<div class=row><strong>Superadmin</strong><a class=navlink "
+          "href=/superadmin/registrations>Registrations (%ld) &rarr;</a>"
+          "<a class=navlink href=/superadmin/diagnostics>Video diagnostics &rarr;</a></div>"
+          "<h1>Meeting rooms</h1>",
+          registration_count());
   print(p,
         "<form class=row method=post action=%s/create>"
         "<input type=hidden name=csrf value=%s><input name=title placeholder='Room name' "
@@ -707,8 +803,8 @@ static void upgrade(Peer *p, const char *key, const char *token) {
   accept[28] = 0;
   print(p,
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
-        "websocket\r\nSec-WebSocket-Accept: %s\r\n\r\n",
-        accept);
+        "websocket\r\nSec-WebSocket-Accept: %s\r\nX-Priblizit-Stats-V1: %ld\r\n\r\n",
+        accept, r->id);
   p->seat = id;
   p->room = r;
   r->idle_until = 0;
@@ -840,9 +936,14 @@ static void http(Peer *p) {
       dashboard(p, 0, &user);
   } else if (!strcmp(path, "/superadmin") || !strcmp(path, "/superadmin/"))
     dashboard(p, auth, NULL);
-  else if (!strcmp(path, "/superadmin/registrations") ||
-           !strncmp(path, "/superadmin/registrations?before=",
-                    strlen("/superadmin/registrations?before="))) {
+  else if (!strcmp(path, "/superadmin/diagnostics")) {
+    if (auth)
+      diagnostics(p);
+    else
+      reply(p, "403 Forbidden", "");
+  } else if (!strcmp(path, "/superadmin/registrations") ||
+             !strncmp(path, "/superadmin/registrations?before=",
+                      strlen("/superadmin/registrations?before="))) {
     if (!auth)
       reply(p, "403 Forbidden", "");
     else
@@ -911,7 +1012,7 @@ static void io(Peer *p, int events, time_t now) {
 }
 #ifndef _WIN32
 /* One-time handoff for a running relay. The operator supplies
-   expiration, key, title and optional owner separated by tabs in the private
+   expiration, key, title, optional owner and existing ID separated by tabs in the private
    data volume. Never persist these keys as part of the registration list. */
 static int import_legacy_rooms(void) {
   const char *path = "/data/rooms.once";
@@ -931,12 +1032,19 @@ static int import_legacy_rooms(void) {
     key[KEY_LEN] = 0;
     char *title = key + KEY_LEN + 1;
     title[strcspn(title, "\r\n")] = 0;
-    long owner = 0;
+    long owner = 0, existing = 0;
     char *owner_id = strchr(title, '\t');
     if (owner_id) {
       *owner_id++ = 0;
       owner = strtol(owner_id, &end, 10);
-      if (end == owner_id || *end || owner < 0 || owner > registration_count())
+      if (end == owner_id || owner < 0 || owner > registration_count())
+        goto bad;
+      if (*end == '\t') {
+        existing = strtol(end + 1, &end, 10);
+        if (!issued_room_id(existing))
+          goto bad;
+      }
+      if (*end)
         goto bad;
     }
     if (!*title || strlen(title) >= sizeof rooms[0].title || strpbrk(title, "<>&\"'\t") ||
@@ -944,11 +1052,14 @@ static int import_legacy_rooms(void) {
       goto bad;
     if (expiry <= time(NULL))
       continue;
+    for (int i = 0; i < count; i++)
+      if (existing == rooms[i].id || !strcmp(key, rooms[i].key))
+        goto bad;
     Room *r = &rooms[count++];
     strcpy(r->key, key);
     strcpy(r->title, title);
     r->owner = owner;
-    r->id = allocate_room_id();
+    r->id = existing ? existing : allocate_room_id();
     if (!r->id)
       goto bad;
     r->until = (time_t)expiry;
@@ -995,6 +1106,12 @@ int server(int port, int external) {
     fprintf(stderr, "Cannot open registration database.\n");
     return 2;
   }
+  const char *db_path = getenv("PRIBLIZIT_REGISTRATIONS");
+  snprintf(log_path, sizeof log_path, "%s.video.log",
+           db_path && *db_path ? db_path : "registrations.dat");
+#ifndef _WIN32
+  start_logger();
+#endif
   nonblock(listener);
   /* The desktop process also contains this server. Reserve its queues only
      when running in server mode. */

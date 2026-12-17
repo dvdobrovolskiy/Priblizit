@@ -86,6 +86,9 @@ long allocate_room_id(void) {
 #endif
   return offset + 100001;
 }
+int issued_room_id(long id) {
+  return id >= 100001 && !fseek(room_ids, 0, SEEK_END) && ftell(room_ids) > id - 100001;
+}
 long registration_count(void) { return count; }
 int registration_read(long id, Registration *record) {
   if (id < 1 || id > count)

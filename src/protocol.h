@@ -8,5 +8,5 @@
 #define ENDPOINT "priblizit.dobrovolskiy.com"
 /* One binary WebSocket message per event. Clients send [type,payload].
    Server stamps [type,seat,payload]. N=name, V=JPEG, A=PCM, C=camera off,
-   L=left, H=heartbeat, W=welcome. */
+   L=left, H=heartbeat, W=welcome. D=private diagnostics, client to relay only. */
 int server(int port, int external);

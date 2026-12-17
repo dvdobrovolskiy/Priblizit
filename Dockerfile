@@ -1,8 +1,8 @@
 FROM alpine:3.22 AS build
 RUN apk add --no-cache build-base openssl-dev openssl-libs-static
 WORKDIR /src
-COPY src/server.c src/protocol.h src/web.h src/registration.c src/registration.h ./
-RUN cc -std=c11 -O2 -Wall -Wextra -Werror -static -s server.c registration.c -lcrypto -o /server \
+COPY src/server.c src/diagnostics.h src/protocol.h src/web.h src/registration.c src/registration.h ./
+RUN cc -std=c11 -O2 -Wall -Wextra -Werror -static -s server.c registration.c -pthread -lcrypto -o /server \
     && mkdir -m 700 /data && chown 65534:65534 /data
 
 FROM scratch

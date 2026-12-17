@@ -3,7 +3,6 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wincodec.h>
-#include <shlwapi.h>
 #include <mmsystem.h>
 #include <stdlib.h>
 
@@ -41,19 +40,20 @@ void release_imaging(Imaging *im) {
   }
 }
 int encode(Imaging *im, Frame *src, BYTE *data) {
-  IStream *s = NULL;
+  IWICStream *s = NULL;
   IWICBitmapEncoder *enc = NULL;
   IWICBitmapFrameEncode *frame = NULL;
   IPropertyBag2 *options = NULL;
   WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
   ULONG n = 0;
-  STATSTG st;
+  ULARGE_INTEGER end = {0};
   LARGE_INTEGER zero = {0};
   if (!im)
     return 0;
-  CHECK(CreateStreamOnHGlobal(NULL, TRUE, &s));
+  CHECK(IWICImagingFactory_CreateStream(im->factory, &s));
+  CHECK(IWICStream_InitializeFromMemory(s, data, MAX_MEDIA));
   CHECK(IWICImagingFactory_CreateEncoder(im->factory, &GUID_ContainerFormatJpeg, NULL, &enc));
-  CHECK(IWICBitmapEncoder_Initialize(enc, s, WICBitmapEncoderNoCache));
+  CHECK(IWICBitmapEncoder_Initialize(enc, (IStream *)s, WICBitmapEncoderNoCache));
   CHECK(IWICBitmapEncoder_CreateNewFrame(enc, &frame, &options));
   PROPBAG2 prop = {0};
   prop.pstrName = L"ImageQuality";
@@ -69,12 +69,9 @@ int encode(Imaging *im, Frame *src, BYTE *data) {
   CHECK(IWICBitmapFrameEncode_WritePixels(frame, HEIGHT, STRIDE, sizeof *src, (BYTE *)src));
   CHECK(IWICBitmapFrameEncode_Commit(frame));
   CHECK(IWICBitmapEncoder_Commit(enc));
-  CHECK(IStream_Stat(s, &st, STATFLAG_NONAME));
-  if (st.cbSize.QuadPart > MAX_MEDIA)
-    goto done;
-  CHECK(IStream_Seek(s, zero, STREAM_SEEK_SET, NULL));
-  if (FAILED(IStream_Read(s, data, st.cbSize.LowPart, &n)) || n != st.cbSize.LowPart)
-    n = 0;
+  CHECK(IStream_Seek((IStream *)s, zero, STREAM_SEEK_CUR, &end));
+  if (end.QuadPart <= MAX_MEDIA)
+    n = end.LowPart;
 done:
   RELEASE(options);
   RELEASE(frame);
@@ -85,16 +82,16 @@ done:
 int decode(Imaging *im, const BYTE *data, int length, Frame *dst) {
   if (!im || length < 4 || data[0] != 255 || data[1] != 216)
     return 0;
-  IStream *s = SHCreateMemStream(data, length);
-  if (!s)
-    return 0;
+  IWICStream *s = NULL;
   IWICBitmapDecoder *dec = NULL;
   IWICBitmapFrameDecode *frame = NULL;
   IWICBitmapSource *pixels = NULL;
   int ok = 0;
   UINT w, h;
+  CHECK(IWICImagingFactory_CreateStream(im->factory, &s));
+  CHECK(IWICStream_InitializeFromMemory(s, (BYTE *)data, length));
   CHECK(IWICImagingFactory_CreateDecoder(im->factory, &GUID_ContainerFormatJpeg, NULL, &dec));
-  CHECK(IWICBitmapDecoder_Initialize(dec, s, WICDecodeMetadataCacheOnDemand));
+  CHECK(IWICBitmapDecoder_Initialize(dec, (IStream *)s, WICDecodeMetadataCacheOnDemand));
   CHECK(IWICBitmapDecoder_GetFrame(dec, 0, &frame));
   CHECK(IWICBitmapFrameDecode_GetSize(frame, &w, &h));
   if (w != WIDTH || h != HEIGHT)
@@ -113,8 +110,8 @@ done:
 struct Camera {
   IMFMediaSource *source;
   IMFSourceReader *reader;
-  int w, h, stride;
-  ULONGLONG next;
+  int w, h, stride, x_offset[WIDTH];
+  LONGLONG next;
 };
 #define VIDEO MF_SOURCE_READER_FIRST_VIDEO_STREAM
 void close_camera(Camera *c) {
@@ -158,7 +155,15 @@ Camera *open_camera(void) {
     if (SUCCEEDED(IMFMediaType_GetUINT64(t, &MF_MT_FRAME_SIZE, &size))) {
       int w = (int)(size >> 32), h = (int)(UINT32)size;
       if (w > 0 && h > 0 && w <= 4096 && h <= 4096) {
-        int d = abs(w - 640) + abs(h - 480);
+        UINT64 rate = 0;
+        IMFMediaType_GetUINT64(t, &MF_MT_FRAME_RATE, &rate);
+        double fps = (UINT32)rate ? (double)(rate >> 32) / (UINT32)rate : 0;
+        /* Prefer 30 fps over a slower mode at the same or a nearby size. */
+        int d = abs(w - 640) + abs(h - 480) + (int)(max(0.0, 30.0 - fps) * 32);
+        if (w < WIDTH || h < HEIGHT)
+          d += 800;
+        if (fps > 31)
+          d += 10;
         if (d < score) {
           RELEASE(best);
           best = t;
@@ -187,6 +192,9 @@ Camera *open_camera(void) {
   c->stride = (int)stride;
   if (c->stride > 32768 || c->stride < -32768 || abs(c->stride) < c->w * 4)
     goto done;
+  int crop = min(c->w, c->h * WIDTH / HEIGHT);
+  for (int x = 0; x < WIDTH; x++)
+    c->x_offset[x] = 4 * (x * crop / WIDTH);
   selected = 1;
 done:
   RELEASE(best);
@@ -208,7 +216,8 @@ int capture(Camera *c, Frame *dst) {
   DWORD flags = 0, len = 0;
   BYTE *data = NULL;
   int result = -1;
-  CHECK(IMFSourceReader_ReadSample(c->reader, VIDEO, 0, NULL, &flags, NULL, &sample));
+  LONGLONG timestamp = 0;
+  CHECK(IMFSourceReader_ReadSample(c->reader, VIDEO, 0, NULL, &flags, &timestamp, &sample));
   if (flags & (MF_SOURCE_READERF_ERROR | MF_SOURCE_READERF_ENDOFSTREAM |
                MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED))
     goto done;
@@ -216,13 +225,18 @@ int capture(Camera *c, Frame *dst) {
     result = 0;
     goto done;
   }
-  /* Keep the device drained, but skip conversion of unneeded frames. */
-  ULONGLONG now = GetTickCount64();
-  if (now < c->next) {
+  /* Use source timestamps in 100 ns units. Preserve fractional deadlines so
+     a late sample or a 29.97 Hz camera doesn't cost another whole frame. */
+  const LONGLONG period = 10000000 / 30;
+  if (!timestamp)
+    timestamp = (LONGLONG)GetTickCount64() * 10000;
+  if (timestamp + period < c->next || timestamp > c->next + period)
+    c->next = timestamp;
+  if (timestamp + 30000 < c->next) {
     result = 0;
     goto done;
   }
-  c->next = now + 80;
+  c->next += period;
   CHECK(IMFSample_ConvertToContiguousBuffer(sample, &buf));
   CHECK(IMFMediaBuffer_Lock(buf, &data, NULL, &len));
   int pitch = abs(c->stride);
@@ -234,7 +248,7 @@ int capture(Camera *c, Frame *dst) {
         row = c->h - 1 - row;
       BYTE *line = data + pitch * row + 4 * ((c->w - w) / 2);
       for (int x = 0; x < WIDTH; x++)
-        memcpy(&dst->bgr[y][x * 3], line + 4 * (x * w / WIDTH), 3);
+        memcpy(&dst->bgr[y][x * 3], line + c->x_offset[x], 3);
     }
     result = 1;
   }

@@ -2,6 +2,7 @@
 !src
 src/*
 !src/server.c
+!src/diagnostics.h
 !src/registration.c
 !src/registration.h
 !src/protocol.h

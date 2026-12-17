@@ -5,7 +5,7 @@
 #include <wchar.h>
 
 #include "ui.h"
-enum { CLOCK_TIMER = 1, NOTE_TIMER };
+enum { CLOCK_TIMER = 1, NOTE_TIMER, VIDEO_TIMER };
 enum { TRAY_EVENT = WM_APP + 5, TRAY_SHOW = 101, TRAY_QUIT };
 static NOTIFYICONDATAW tray;
 static UINT taskbar_created;
@@ -63,6 +63,8 @@ static void set_camera(int on) {
   EnterCriticalSection(&app.lock);
   InterlockedIncrement(&app.epoch);
   app.cam = on;
+  SetEvent(app.camera_ready);
+  SetEvent(app.frame_ready);
   app.tiles[SEATS].video = 0;
   app.pending = 0;
   LeaveCriticalSection(&app.lock);
@@ -120,6 +122,7 @@ static void join(HWND w, int create) {
   ui.busy = 1;
   ui.started = 0;
   SetTimer(w, CLOCK_TIMER, 1000, NULL);
+  SetTimer(w, VIDEO_TIMER, 31, NULL);
   app.leave = 0;
   app.mic = 0;
   app.cam = 0;
@@ -131,6 +134,7 @@ static void join(HWND w, int create) {
     CloseHandle(h);
   else {
     KillTimer(w, CLOCK_TIMER);
+    KillTimer(w, VIDEO_TIMER);
     ui.busy = 0;
     ui.note = L"Unable to start connection";
     layout(w);
@@ -160,6 +164,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       show_app(w);
     else if (LOWORD(lp) == WM_RBUTTONUP)
       tray_menu(w);
+    return 0;
+  case WM_SHOWWINDOW:
+    InterlockedExchange(&app.hidden, !wp);
+    if (wp)
+      SetEvent(app.decode_ready);
     return 0;
   case WM_SYSCOMMAND:
     if ((wp & 0xFFF0) == SC_MINIMIZE && update_tray(1)) {
@@ -228,6 +237,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case LEAVE:
       InterlockedExchange(&app.leave, 1);
+      SetEvent(app.frame_ready);
       InterlockedExchange(&app.cam, 0);
       InterlockedExchange(&app.mic, 0);
       ui.note = L"Leaving...";
@@ -258,6 +268,7 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (ui.fullscreen)
       fullscreen(w);
     KillTimer(w, CLOCK_TIMER);
+    KillTimer(w, VIDEO_TIMER);
     KillTimer(w, NOTE_TIMER);
     ui.busy = 0;
     update_tray(0);
@@ -271,6 +282,11 @@ static LRESULT CALLBACK window_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     InvalidateRect(w, NULL, FALSE);
     return 0;
   case WM_TIMER:
+    if (wp == VIDEO_TIMER) {
+      if (app.repaint && IsWindowVisible(w) && InterlockedExchange(&app.repaint, 0))
+        InvalidateRect(w, NULL, FALSE);
+      return 0;
+    }
     if (wp == NOTE_TIMER) {
       KillTimer(w, NOTE_TIMER);
       if (ui.busy && app.online)
@@ -313,8 +329,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR cmd, int show) {
   WCHAR **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   if (argc >= 2 && !wcscmp(argv[1], L"--server"))
     return server(argc >= 3 ? _wtoi(argv[2]) : 8080, 0);
-  if (argc >= 2 && !wcscmp(argv[1], L"--local"))
+  if (argc >= 2 && !wcscmp(argv[1], L"--local")) {
     app.local_port = 8080;
+    app.pattern = argc >= 3 && !wcscmp(argv[2], L"--pattern");
+  }
   InitializeCriticalSection(&app.lock);
   if (argc >= 2 && !wcscmp(argv[1], L"--probe")) {
     app.probe = 1;
@@ -349,6 +367,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR cmd, int show) {
       }
     }
   }
+  /* Two slots per tile and one work buffer each for capture and decode.
+     Swap ownership under the lock instead of copying entire bitmaps. */
+  static Frame frames[2 * (SEATS + 1) + 2];
+  for (int i = 0; i <= SEATS; i++) {
+    app.tiles[i].frame = &frames[i * 2];
+    app.tiles[i].shown = &frames[i * 2 + 1];
+  }
+  app.capture_buffer = &frames[2 * (SEATS + 1)];
+  app.decode_buffer = app.capture_buffer + 1;
+  init_diagnostics();
+  app.frame_ready = CreateEventW(NULL, FALSE, FALSE, NULL);
+  app.camera_ready = CreateEventW(NULL, FALSE, FALSE, NULL);
+  app.decode_ready = CreateEventW(NULL, FALSE, FALSE, NULL);
+  if (!app.frame_ready || !app.camera_ready || !app.decode_ready)
+    return 4;
   HANDLE h = CreateThread(NULL, 0, camera_worker, NULL, 0, NULL);
   if (!h)
     return 4;
@@ -373,6 +406,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR cmd, int show) {
   if (!w)
     return 1;
   ShowWindow(w, show);
+  InterlockedExchange(&app.hidden, !IsWindowVisible(w));
   if (!app.local_port)
     SetPropW(w, L"PriblizitDesktop", (HANDLE)1);
   if (startup) {

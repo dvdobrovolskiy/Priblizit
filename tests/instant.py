@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
+import struct
 import tempfile
 import urllib.error
 import urllib.request
@@ -47,11 +48,23 @@ def check(db):
                 assert welcome[:1] == b'W'
                 assert welcome[2:] == f'Room #{room_id}'.encode()
             assert guest.recv(3)[:1] == b'N'
+            assert int(host.response.headers['X-Priblizit-Stats-V1']) == room_id
+            identifier = bytes(range(16))
+            sample = b'D\x01' + identifier + struct.pack('<24I',5000,100,95,*([0]*21))
+            for report in [b'Dmalformed',sample,sample]:
+                host.send(report)
             host.send(b'A' + bytes(1280))
             assert guest.recv(3)[:1] == b'A'
         admin = Browser()
         home = admin.request('/superadmin/login', password=password)
         assert 'Registrations (0)' in home
+        assert '/superadmin/diagnostics' in home
+        Browser().request('/superadmin/diagnostics',403)
+        diagnostics = admin.request('/superadmin/diagnostics')
+        assert diagnostics.count('client=') == 1
+        assert f'room={room_id} seat=0 client={identifier.hex()}' in diagnostics
+        assert 'send_fps=19.0' in diagnostics
+        assert 'Guest' not in diagnostics and key not in diagnostics
         assert all(key in home for _, key in rooms)
         home = admin.request('/superadmin/manage', csrf=csrf(home), key=key, act='end')
         home = admin.request('/superadmin/create', csrf=csrf(home), title='Web')

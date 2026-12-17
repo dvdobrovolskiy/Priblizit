@@ -8,3 +8,4 @@ __pycache__/
 registrations.dat
 rooms.once
 registrations.dat.rooms
+*.video.log
