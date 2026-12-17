@@ -1,0 +1,17 @@
+priblizit.dobrovolskiy.com {
+    header Strict-Transport-Security "max-age=31536000"
+    request_body {
+        max_size 4KB
+    }
+    @public path / /PriblizitSetup.exe /Priblizit.exe
+    handle @public {
+        root * /data/priblizit-public
+        header Cache-Control "no-cache"
+        header X-Content-Type-Options nosniff
+        header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+        file_server
+    }
+    handle {
+        reverse_proxy priblizit:8080
+    }
+}

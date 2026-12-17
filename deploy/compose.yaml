@@ -1,0 +1,17 @@
+name: priblizit
+services:
+  app:
+    image: priblizit:phase1
+    container_name: priblizit
+    pull_policy: never
+    restart: unless-stopped
+    env_file: .env
+    networks: [infra_net]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 96m
+    pids_limit: 16
+networks:
+  infra_net:
+    external: true

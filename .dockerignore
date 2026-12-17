@@ -1,0 +1,10 @@
+*
+!src
+src/*
+!src/server.c
+!src/protocol.h
+!src/web.h
+!dist
+dist/*
+!dist/Priblizit.exe
+!dist/PriblizitSetup.exe

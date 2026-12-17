@@ -1,0 +1,7 @@
+/build*/
+/dist/
+*.env
+.env
+__pycache__/
+*.tar
+*.o
