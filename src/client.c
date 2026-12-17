@@ -210,7 +210,7 @@ static void receive(HINTERNET ws) {
     Tile *tile = &app.tiles[id];
     if (type == 'W' && !sender) {
       EnterCriticalSection(&app.lock);
-      from_utf8(app.room, 64, data, n);
+      from_utf8(app.room, 96, data, n);
       app.pending = 0;
       InterlockedIncrement(&app.epoch);
       InterlockedExchange(&app.online, 1);
@@ -286,12 +286,47 @@ done:
   refresh();
 }
 
+/* This POST is issued just once. Reconnects use the returned key, so a
+   transient WebSocket failure never creates additional rooms. */
+static DWORD create_instant_room(HINTERNET host) {
+  DWORD code = 0, len = sizeof code, flags = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES;
+  HINTERNET req = WinHttpOpenRequest(host, L"POST", L"/api/rooms", NULL, NULL, NULL,
+                                     app.local_port ? 0 : WINHTTP_FLAG_SECURE);
+  if (!req)
+    return 0;
+  if (!WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &flags, sizeof flags) ||
+      !WinHttpSendRequest(req, L"X-Priblizit-Create: 1\r\n", (DWORD)-1, NULL, 0, 0, 0) ||
+      !WinHttpReceiveResponse(req, NULL) ||
+      !WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &code,
+                           &len, NULL) ||
+      code != 201)
+    goto done;
+  char key[KEY_LEN + 1] = {0};
+  DWORD used = 0, got;
+  while (used < KEY_LEN) {
+    if (!WinHttpReadData(req, key + used, KEY_LEN - used, &got) || !got)
+      break;
+    used += got;
+  }
+  if (used != KEY_LEN || strspn(key, "0123456789abcdef") != KEY_LEN) {
+    code = 0;
+    goto done;
+  }
+  for (int i = 0; i < KEY_LEN; i++)
+    app.key[i] = (WCHAR)key[i];
+  app.key[KEY_LEN] = 0;
+  if (app.window)
+    PostMessageW(app.window, ROOM_CREATED, 0, 0);
+done:
+  WinHttpCloseHandle(req);
+  return code;
+}
+
 static DWORD connect_call(void) {
   HINTERNET session = NULL, host = NULL, request = NULL, ws = NULL;
   DWORD code = 0, len = sizeof code;
   WCHAR auth[96];
-  swprintf(auth, 96, L"Authorization: Bearer %ls\r\n", app.key);
-  session = WinHttpOpen(L"Priblizit/0.1", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+  session = WinHttpOpen(L"Priblizit/0.4", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
   if (!session)
     goto done;
   WinHttpSetTimeouts(session, 5000, 6000, 6000, 20000);
@@ -299,6 +334,13 @@ static DWORD connect_call(void) {
                         app.local_port ? (INTERNET_PORT)app.local_port : 443, 0);
   if (!host)
     goto done;
+  if (!app.key[0]) {
+    code = create_instant_room(host);
+    if (code != 201 || app.leave)
+      goto done;
+    code = 0;
+  }
+  swprintf(auth, 96, L"Authorization: Bearer %ls\r\n", app.key);
   request = WinHttpOpenRequest(host, L"GET", L"/call", NULL, NULL, NULL,
                                app.local_port ? 0 : WINHTTP_FLAG_SECURE);
   if (!request)
@@ -341,6 +383,12 @@ DWORD WINAPI network(void *arg) {
     DWORD code = connect_call();
     if (app.probe)
       break;
+    if (!app.key[0]) {
+      reason = code == 429   ? L"Too many rooms created. Please try again later."
+               : code == 409 ? L"All instant rooms are busy. Try again shortly."
+                             : L"Could not create a room. Please try again.";
+      break;
+    }
     if (code == 403 || code == 401) {
       reason = L"Invalid or expired session key.";
       break;

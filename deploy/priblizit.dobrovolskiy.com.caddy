@@ -3,6 +3,11 @@ priblizit.dobrovolskiy.com {
     request_body {
         max_size 4KB
     }
+    @legacyHost {
+        method GET HEAD
+        path /admin /admin/
+    }
+    redir @legacyHost /register 302
     @public path / /PriblizitSetup.exe /Priblizit.exe
     handle @public {
         root * /data/priblizit-public

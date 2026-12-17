@@ -43,4 +43,4 @@ Name: "{autodesktop}\Priblizit"; Filename: "{app}\Priblizit.exe"; WorkingDir: "{
 Filename: "{app}\Priblizit.exe"; WorkingDir: "{app}"; Description: "Launch Priblizit"; Flags: nowait postinstall skipifsilent
 
 [Messages]
-FinishedLabel=Priblizit is installed.%n%nEnter your display name and the session key from your host to join a room.
+FinishedLabel=Priblizit is installed.%n%nSelect Create room or join with a session key. Closing the window keeps Priblizit in the system tray. Right-click its icon and select Quit to exit.

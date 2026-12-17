@@ -1,6 +1,6 @@
 #pragma once
 #include "client.h"
-enum { NAME = 1, KEY, JOIN, ADMIN, CAM, MIC, LEAVE, FIT, FULL, CONTROL_COUNT };
+enum { NAME = 1, KEY, JOIN, CREATE_ROOM, CAM, MIC, LEAVE, FIT, FULL, COPY_KEY, CONTROL_COUNT };
 typedef struct {
   HWND controls[CONTROL_COUNT];
   HFONT normal, title, small, mono, button;

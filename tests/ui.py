@@ -104,9 +104,52 @@ try:
                         assert gui.GetWindowText(controls[8]) == label
         page.get_by_text('End room',exact=True).click()
         assert not page.locator('code').count()
+        # The native Create room button must ignore a previously used key.
+        gui.SendMessage(controls[0],wc.WM_SETTEXT,0,'')
+        gui.SendMessage(controls[3],wc.BM_CLICK,0,0)
+        page.reload()
+        for _ in range(25):
+            time.sleep(.15)
+            page.reload()
+            if page.locator('article').filter(has_text='1 / 4 connected').count():
+                break
+        assert 'Instant meeting' in page.locator('article').inner_text()
+        assert '1 / 4 connected' in page.locator('article').inner_text()
+        assert 'Registrations (0)' in page.locator('body').inner_text()
+        assert page.locator('code').inner_text() != key
+        assert gui.IsWindowEnabled(gui.GetDlgItem(w,10))
+        snapshot(w,'instant')
+        # Exercise the native tray callbacks with our test window off screen.
+        gui.SetWindowPos(w,0,-5000,-5000,0,0,wc.SWP_NOACTIVATE | wc.SWP_NOSIZE | wc.SWP_NOZORDER)
+        gui.ShowWindow(w,wc.SW_SHOWNOACTIVATE)
+        for msg, param in [(wc.WM_CLOSE, 0), (wc.WM_SYSCOMMAND, wc.SC_MINIMIZE)]:
+            assert gui.IsWindowVisible(w)
+            gui.SendMessage(w,msg,param,0)
+            assert not gui.IsWindowVisible(w) and client.poll() is None
+            gui.SendMessage(w,gui.RegisterWindowMessage('TaskbarCreated'),0,0)
+            page.reload()
+            assert '1 / 4 connected' in page.locator('article').inner_text()
+            gui.SendMessage(w,wc.WM_APP+5,1,wc.WM_LBUTTONUP)
+            assert gui.IsWindowVisible(w)
+            assert gui.GetWindowText(controls[4]) == 'Start video'
+            assert gui.GetWindowText(controls[5]) == 'Unmute'
+        gui.SendMessage(w,wc.WM_CLOSE,0,0)
+        gui.SendMessage(controls[8],wc.BM_CLICK,0,0)  # Full screen while hidden
+        assert not gui.IsWindowVisible(w)
+        gui.SendMessage(w,wc.WM_COMMAND,7,0)  # Leave call from tray
+        for _ in range(25):
+            time.sleep(.1)
+            page.reload()
+            if '0 / 4 connected' in page.locator('article').inner_text():
+                break
+        assert '0 / 4 connected' in page.locator('article').inner_text()
+        assert not gui.IsWindowVisible(w)
+        gui.PostMessage(w,wc.WM_COMMAND,102,0)  # Quit from tray
+        assert client.wait(timeout=4) == 0
+        page.get_by_text('End room',exact=True).click()
         page.get_by_text('Sign out').click()
         browser.close()
-        print('Browser admin and repeated Win32 join/leave passed')
+        print('Browser admin and Win32 join/leave, instant room, tray hide, restore and quit passed')
 finally:
     for proc in (client,server):
         proc.terminate()

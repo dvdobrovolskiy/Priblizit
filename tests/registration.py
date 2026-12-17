@@ -59,12 +59,15 @@ def check(db):
         for path in ('/', '/register', '/rooms'):
             public = host.request(path)
             assert '/superadmin' not in public and '/admin' not in public
-        for path in ('/admin', '/admin/', '/admin/registrations', '/login'):
+        for path in ('/admin', '/admin/'):
+            assert 'Choose your name' in host.request(path)
+        for path in ('/admin/registrations', '/login'):
             host.request(path, 404)
         host.request('/login', 404, password='wrong')
         assert 'Sign in' in host.request('/superadmin/')
         assert 'Choose your name' in host.request('/rooms')
         home = host.request('/register', name='  Юлия <b>&  ')
+        assert 'My rooms' in host.request('/admin')
         assert 'Юлия &lt;b&gt;&amp;' in home
         assert 'My rooms' in host.request('/register', name='Duplicate post')
         host.request(listing, 403)

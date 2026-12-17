@@ -52,7 +52,7 @@ def check():
     if installer.exists() or base.startswith('https://'):
         assert request('/PriblizitSetup.exe')==installer.read_bytes()
     assert b'/superadmin' not in landing and b'/admin' not in landing
-    request('/admin',404)
+    assert b'Choose your name' in request('/admin')
     assert b'Sign in' in request('/superadmin')
     assert request('/Priblizit.exe')==exe.read_bytes()
     request('/superadmin/login',403,password='wrong')

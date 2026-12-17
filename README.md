@@ -6,13 +6,14 @@ Priblizit is a small C11 video conferencing app for Windows 11 x64. One portable
 
 ## Host a call
 
-1. Select **Host a room** in the Windows app or [register on the website](https://priblizit.dobrovolskiy.com/register). Choose a display name and select **Continue** to open **My rooms**. There is no email, password or confirmation step for hosts.
-2. Enter a room name, then select **Create room**. Click the 32-character key to select it and copy it. Send only the room key to the participants.
-3. Each participant installs Priblizit or runs the portable executable, enters a name and the same key, then selects **Join room**. The download is unsigned. Windows may display a SmartScreen warning.
+1. Open Priblizit and select **Create room**. You can enter a display name first or leave it blank to appear as **Host**. No registration is needed.
+2. Select **Copy key** and share the 32-character session key privately. The room number identifies the call. Joining requires the key.
+3. Guests enter a name and the key, then select **Join room**. The Windows download is unsigned. Windows may display a SmartScreen warning.
 4. Choose **Start video** and **Unmute** when ready. The app uses the first available webcam and the default audio devices. Use a headset to avoid feedback. Enable camera and microphone access for desktop apps in Windows privacy settings.
-5. Refresh the dashboard to see occupancy. **Replace key** disconnects all participants and invalidates their key. **End room** closes the room.
 
-There are 16 rooms with four seats each. Each room uses one shared, randomly generated 128-bit key. Anyone with the key can join and choose a display name. Rooms and admin sessions expire after eight hours. Restarting or updating the server clears them immediately. Key rotation preserves the original room deadline.
+The server assigns a unique numeric ID to each room and generates a random 128-bit key. Anyone with the key can join and choose a display name. Instant rooms close after two minutes empty. All rooms and admin sessions expire after eight hours or when the server restarts. The relay supports 16 rooms of four people each. Instant creation leaves the last two available slots for website hosts.
+
+For a named room with management controls, [register on the website](https://priblizit.dobrovolskiy.com/register) with just a display name. In **My rooms**, enter a room name and select **Create room**. Click the key to select it for copying. Refresh to see occupancy. **Replace key** disconnects participants and changes the key while keeping the room ID and deadline. **End room** closes the room. Older clients that open `/admin` are redirected to the host registration page.
 
 ## Host registration and superadmin access
 
@@ -20,11 +21,15 @@ The browser remembers a host for 30 days using a random session cookie. Display 
 
 The password-protected superadmin dashboard manages all rooms. Its **Registrations** link shows registration numbers, names and UTC timestamps, newest first. Signing in replaces the previous superadmin session.
 
-Registration attempts, including invalid names, are limited to 5 per minute and 30 per hour per IPv4 address or IPv6 /64. The service also allows 60 attempts per minute across all addresses. Throttled requests receive HTTP 429 and a Retry-After header. Counters stay in memory and reset on restart. The limits apply to registration only.
+Registration attempts, including invalid names, are limited to 5 per minute and 30 per hour per IPv4 address or IPv6 /64. The service also allows 60 attempts per minute across all addresses. Throttled requests receive HTTP 429 and a Retry-After header. Counters stay in memory and reset on restart. Instant room creation has the same limits with independent counters.
 
-The relay stores names, timestamps and hashed session credentials in `registrations.dat`. Override the path with `PRIBLIZIT_REGISTRATIONS`. Docker Compose keeps the file in the private `registrations` volume across restarts. Keep the database outside public files and restrict access to backups. Only use `--proxy` behind a trusted reverse proxy that sets the final X-Forwarded-For address. The bundled Compose configuration leaves the relay port unpublished.
+The relay stores names, timestamps and hashed session credentials in `registrations.dat`. Override the path with `PRIBLIZIT_REGISTRATIONS`. The adjacent `registrations.dat.rooms` file tracks the last issued room number across restarts. Keep it with the database and preserve its latest contents to prevent ID reuse. Docker Compose stores both files in the private `registrations` volume. Keep the database outside public files and restrict access to backups. Only use `--proxy` behind a trusted reverse proxy that sets the final X-Forwarded-For address. The bundled Compose configuration leaves the relay port unpublished.
 
 ## Call controls
+
+**Close** (X or Alt+F4) hides Priblizit in the Windows system tray. You stay in the call and can hear others. Your microphone and camera turn off and stay off until you enable them again. **Minimize** also hides the window but keeps both devices in their current state.
+
+Click the tray icon or launch Priblizit again to restore the window. Hover over the icon for call and device status. Right-click for **Show Priblizit**, **Leave call** during a meeting, or **Quit** to exit.
 
 Video fills the window by default. **Fit** displays the entire frame with margins. **Fill** crops the edges to cover the window while retaining the camera aspect ratio. Your preview sits in the lower right during two- and three-person calls. Four people share an adaptive grid.
 
@@ -56,6 +61,7 @@ python -m pip install websockets==15.0.1 playwright pywin32
 python tests/check.py
 python tests/ui.py
 python tests/registration.py
+python tests/instant.py
 ```
 
 Run `make_installer.bat` with Inno Setup 6 installed to build `dist/PriblizitSetup.exe`. The client and installer both read the release number in `version.txt`. Setup installs per user, creates Start menu entries and offers an optional desktop shortcut. On a clean profile, run `tests/installer.ps1` with PowerShell 7.4 or newer to exercise install, launch and uninstall.

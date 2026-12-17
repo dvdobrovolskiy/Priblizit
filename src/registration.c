@@ -12,14 +12,16 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <io.h>
+#include <share.h>
 #else
 #include <openssl/sha.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <unistd.h>
 #endif
 
 #define SESSION_LIFETIME (30 * 24 * 3600)
-static FILE *db;
+static FILE *db, *room_ids;
 static long count;
 static int hash_secret(const char *secret, unsigned char *out) {
 #ifdef _WIN32
@@ -41,6 +43,19 @@ int registrations_open(void) {
 #ifndef _WIN32
   umask(0077);
 #endif
+  char sequence[4096];
+  if (strlen(path) + sizeof(".rooms") > sizeof sequence)
+    return 0;
+  snprintf(sequence, sizeof sequence, "%s.rooms", path);
+#ifdef _WIN32
+  room_ids = _fsopen(sequence, "ab", _SH_DENYRW);
+#else
+  room_ids = fopen(sequence, "ab");
+  if (room_ids && flock(fileno(room_ids), LOCK_EX | LOCK_NB) != 0)
+    return 0;
+#endif
+  if (!room_ids)
+    return 0;
   FILE *create = fopen(path, "ab");
   if (!create)
     return 0;
@@ -53,6 +68,23 @@ int registrations_open(void) {
     return 0;
   count = size / (long)sizeof(Registration);
   return 1;
+}
+/* A single writer appends one byte per number. Commit before publishing:
+   a crash can skip a number but never rolls back a successfully issued ID. */
+long allocate_room_id(void) {
+  if (fseek(room_ids, 0, SEEK_END))
+    return 0;
+  long offset = ftell(room_ids);
+  if (offset < 0 || offset > LONG_MAX - 100001 || fputc('.', room_ids) == EOF || fflush(room_ids))
+    return 0;
+#ifdef _WIN32
+  if (_commit(_fileno(room_ids)))
+    return 0;
+#else
+  if (fsync(fileno(room_ids)))
+    return 0;
+#endif
+  return offset + 100001;
 }
 long registration_count(void) { return count; }
 int registration_read(long id, Registration *record) {
@@ -166,8 +198,11 @@ typedef struct {
   char address[48];
   time_t attempts[PER_HOUR];
 } Limit;
-static Limit limits[ADDRESS_SLOTS];
-static time_t global[GLOBAL_MINUTE];
+typedef struct {
+  Limit limits[ADDRESS_SLOTS];
+  time_t global[GLOBAL_MINUTE];
+} Throttle;
+static Throttle signup_limits, room_limits;
 static int wait_seconds(time_t last, int interval, time_t now) {
   if (!last || now - last >= interval)
     return 0;
@@ -177,7 +212,9 @@ static void remember(time_t *times, int n, time_t now) {
   memmove(times + 1, times, (n - 1) * sizeof *times);
   times[0] = now;
 }
-int throttle_registration(const char *source, time_t now) {
+static int throttle(Throttle *bucket, const char *source, time_t now) {
+  Limit *limits = bucket->limits;
+  time_t *global = bucket->global;
   int retry = wait_seconds(global[GLOBAL_MINUTE - 1], 60, now);
   if (retry)
     return retry;
@@ -205,3 +242,7 @@ int throttle_registration(const char *source, time_t now) {
   remember(global, GLOBAL_MINUTE, now);
   return 0;
 }
+int throttle_registration(const char *source, time_t now) {
+  return throttle(&signup_limits, source, now);
+}
+int throttle_rooms(const char *source, time_t now) { return throttle(&room_limits, source, now); }

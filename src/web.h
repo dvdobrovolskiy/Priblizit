@@ -52,13 +52,12 @@ static const char head[] =
     "aria-hidden=true>"
     "<rect width=40 height=40 rx=12 fill='#2755d9' /><path fill=white d='M8 12H20Q25 12 25 "
     "17V23Q25 28 20 28H8Z M27 17L33 13V27L27 23Z' />"
-    "</svg>Priblizit</a><a class=navlink href=/register>Host a room</a></nav>";
+    "</svg>Priblizit</a><a class=navlink href=/rooms>My rooms</a></nav>";
 
 static const char landing[] =
     "<main><div class=hero><div><h1>Come a<br>little <em>closer.</em></h1>"
-    "<p class=intro>Video calls for up to four people. Register with a name to host, or use a key "
-    "to join "
-    "your room.</p>"
+    "<p class=intro>Video calls for up to four people. Create a room in the Windows app without "
+    "registering, or join with a session key.</p>"
     "<div class=row><a class='btn plain' href=/register>Register &rarr;</a><a class=btn "
     "href=/PriblizitSetup.exe download><svg width=19 height=19 viewBox='0 0 19 19' "
     "fill=white>"
@@ -103,8 +102,8 @@ static const char landing[] =
     "fill=white />"
     "<path d='M108 29l8 -5v17l-8 -5' fill=white /><circle cx=165 cy=33 r=23 fill='#ff675d' />"
     "<path d='M152 37q13 -17 26 0l-7 3 -2 -5h-8l-2 5Z' fill=white /></g></svg></div>"
-    "<div class=steps><section><b>01</b><h2>Get a key</h2><p>Ask your host for the room&rsquo;s "
-    "private session key. Guests don&rsquo;t need an account.</p></section>"
+    "<div class=steps><section><b>01</b><h2>Create a room</h2><p>Open the app and select Create "
+    "room. Use Copy key to invite guests. No account needed.</p></section>"
     "<section><b>02</b><h2>Join the room</h2><p>Install Priblizit, enter a display name and paste "
     "the "
     "key from your host.</p></section>"

@@ -93,8 +93,16 @@ static void icon(HDC dc, int id, int x, int y, COLORREF color) {
     line(dc, x - b, y, x - c, y - c);
     line(dc, x + b, y, x + c, y + c);
     break;
+  case CREATE_ROOM:
+    line(dc, x - a, y, x + a, y);
+    line(dc, x, y - a, x, y + a);
+    break;
+  case COPY_KEY:
+    Rectangle(dc, x - c, y - c, x + a, y + a);
+    line(dc, x - a, y + b, x - a, y - a);
+    line(dc, x - a, y - a, x + b, y - a);
+    break;
   case JOIN:
-  case ADMIN:
     line(dc, x - a, y, x + a, y);
     line(dc, x + a, y, x + c, y - b);
     line(dc, x + a, y, x + c, y + b);
@@ -156,7 +164,7 @@ void draw_button(DRAWITEMSTRUCT *item) {
   SelectObject(dc, pen);
   WCHAR s[48];
   GetWindowTextW(item->hwndItem, s, 48);
-  int compact = ui.width < px(705) && id >= CAM;
+  int compact = ui.width < px(780) && id >= CAM;
   if (compact)
     text(dc, r, ui.button, fg, s, DT_CENTER);
   else {
@@ -185,6 +193,7 @@ void update_controls(void) {
   caption(MIC, app.mic ? L"Mute" : L"Unmute");
   caption(FIT, ui.fit ? L"Fill" : L"Fit");
   caption(FULL, ui.fullscreen ? L"Restore" : L"Full screen");
+  EnableWindow(ui.controls[COPY_KEY], app.online && !app.leave);
   EnableWindow(ui.controls[CAM], app.online && !app.leave);
   EnableWindow(ui.controls[MIC], app.online && !app.leave);
 }
@@ -192,13 +201,13 @@ static RECT lobby(int width, int height) {
   return rect((width - px(474)) / 2, (height - px(408)) / 2, px(474), px(408));
 }
 static int button_width(int i) {
-  int compact = ui.width < px(705);
-  const int widths[] = {128, 116, 94, 105, 143};
-  const int narrow[] = {100, 83, 74, 60, 101};
+  int compact = ui.width < px(780);
+  const int widths[] = {128, 116, 94, 105, 143, 125};
+  const int narrow[] = {96, 78, 60, 50, 94, 82};
   return px((compact ? narrow : widths)[i - CAM]);
 }
 static RECT dock(void) {
-  int total = px(16) + px(6) * 4;
+  int total = px(16) + px(6) * (CONTROL_COUNT - CAM - 1);
   for (int i = CAM; i < CONTROL_COUNT; i++)
     total += button_width(i);
   return rect((ui.width - total) / 2, px(13), total, px(56));
@@ -217,13 +226,13 @@ void layout(HWND w) {
     int x = p.left + px(32), y = p.top;
     MoveWindow(ui.controls[NAME], x + px(13), y + px(139), px(384), px(24), TRUE);
     MoveWindow(ui.controls[KEY], x + px(13), y + px(221), px(384), px(24), TRUE);
-    MoveWindow(ui.controls[JOIN], x, y + px(289), px(241), px(46), TRUE);
-    MoveWindow(ui.controls[ADMIN], x + px(251), y + px(289), px(159), px(46), TRUE);
+    MoveWindow(ui.controls[JOIN], x, y + px(289), px(200), px(46), TRUE);
+    MoveWindow(ui.controls[CREATE_ROOM], x + px(210), y + px(289), px(200), px(46), TRUE);
   } else {
     RECT bar = dock();
     int x = bar.left + px(8);
-    const int order[] = {MIC, CAM, FIT, FULL, LEAVE};
-    for (int i = 0; i < 5; i++) {
+    const int order[] = {MIC, CAM, COPY_KEY, FIT, FULL, LEAVE};
+    for (int i = 0; i < CONTROL_COUNT - CAM; i++) {
       int id = order[i], width = button_width(id);
       MoveWindow(ui.controls[id], x, bar.top + px(8), width, px(40), TRUE);
       x += width + px(6);
@@ -247,8 +256,8 @@ void setup_view(HWND w) {
   ui.button = font(L"Bahnschrift", 15, 600);
   ui.edit = CreateSolidBrush(INPUT);
   const WCHAR *titles[] = {
-      L"",       L"",      L"",    L"Join room",  L"Host a room", L"Start video",
-      L"Unmute", L"Leave", L"Fit", L"Full screen"};
+      L"",       L"",      L"",    L"Join room",   L"Create room", L"Start video",
+      L"Unmute", L"Leave", L"Fit", L"Full screen", L"Copy key"};
   for (int i = 1; i < CONTROL_COUNT; i++) {
     HWND control =
         CreateWindowExW(0, i <= KEY ? L"EDIT" : L"BUTTON", titles[i],
@@ -277,6 +286,9 @@ void fullscreen(HWND w) {
     SetWindowPos(w, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED);
   } else {
     SetWindowLongPtrW(w, GWL_STYLE, GetWindowLongPtrW(w, GWL_STYLE) | WS_OVERLAPPEDWINDOW);
+    /* A call can end while the full-screen window is in the tray. */
+    if (!IsWindowVisible(w))
+      ui.saved.showCmd = SW_HIDE;
     SetWindowPlacement(w, &ui.saved);
     SetWindowPos(w, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
   }
@@ -308,7 +320,7 @@ static void draw_lobby(HDC dc) {
     int top = y + px(100 + 82 * i);
     int focus = GetFocus() == ui.controls[NAME + i];
     text(dc, rect(x, top, px(410), px(22)), ui.small, focus ? CYAN : MUTED,
-         i ? L"SESSION KEY" : L"DISPLAY NAME", 0);
+         i ? L"SESSION KEY    /    JOIN ONLY" : L"DISPLAY NAME", 0);
     RECT input = rect(x, top + px(27), px(410), px(46));
     fill(dc, input, INPUT);
     border(dc, input, focus ? CYAN : EDGE);
@@ -408,19 +420,19 @@ static void draw_call(HDC dc) {
     int width = min(min(w / 4, px(264)), h / 2), height = width * HEIGHT / WIDTH;
     tile(dc, SEATS, rect(w - width - px(14), h - height - px(14), width, height), 1);
   }
-  WCHAR room[64];
+  WCHAR room[96];
   wcscpy(room, app.room);
   LeaveCriticalSection(&app.lock);
   RECT bar = dock();
   fill(dc, bar, PANEL);
   border(dc, bar, EDGE);
   brackets(dc, bar, 8, CYAN);
-  WCHAR summary[128];
+  WCHAR summary[160];
   if (app.online) {
     if (!ui.started)
       ui.started = GetTickCount64();
     unsigned secs = (unsigned)((GetTickCount64() - ui.started) / 1000);
-    swprintf(summary, 128, L"%u:%02u    /    %d of 4    /    %ls", secs / 60, secs % 60, total,
+    swprintf(summary, 160, L"%u:%02u    /    %d of 4    /    %ls", secs / 60, secs % 60, total,
              room);
   } else
     wcscpy(summary, L"Connecting...");

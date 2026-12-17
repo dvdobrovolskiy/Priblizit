@@ -22,3 +22,5 @@ int identify_member(Member *user, const char *cookie);
 int sign_out_member(long id);
 int clean_name(char *name);
 int throttle_registration(const char *source, time_t now);
+long allocate_room_id(void);
+int throttle_rooms(const char *source, time_t now);

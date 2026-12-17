@@ -64,7 +64,9 @@ enum { ROOMS = 16, CLIENTS = 96, CAP = MAX_MEDIA + 32, QUEUE = 256 * 1024 };
 typedef struct {
   char key[KEY_LEN + 1], title[49];
   time_t until;
-  long owner;
+  long owner, id;
+  time_t idle_until;
+  int instant;
 } Room;
 typedef struct {
   Socket fd;
@@ -157,6 +159,14 @@ static void broadcast(Peer *p, int type, const void *data, int n) {
 static void drop(Peer *p) {
   if (p->room && p->name[0] && p->room->until)
     broadcast(p, 'L', NULL, 0);
+  if (p->room && p->room->instant) {
+    int occupied = 0;
+    for (Peer *q = peers; q < peers + CLIENTS; q++)
+      if (q != p && q->room == p->room && !q->dead)
+        occupied = 1;
+    if (!occupied)
+      p->room->idle_until = time(NULL) + 120;
+  }
   closesocket(p->fd);
   if (p->download)
     fclose(p->download);
@@ -184,7 +194,12 @@ static void dispatch(Peer *p, unsigned char *m, int n) {
       }
     memcpy(p->name, m, n);
     p->name[n] = 0;
-    message(p, 'W', p->seat, p->room->title, (int)strlen(p->room->title));
+    char label[96];
+    if (p->room->instant)
+      snprintf(label, sizeof label, "Room #%ld", p->room->id);
+    else
+      snprintf(label, sizeof label, "#%ld  %s", p->room->id, p->room->title);
+    message(p, 'W', p->seat, label, (int)strlen(label));
     for (Peer *q = peers; q < peers + CLIENTS; q++)
       if (q != p && q->room == p->room && !q->dead && q->name[0])
         message(p, 'N', q->seat, q->name, (int)strlen(q->name));
@@ -386,6 +401,7 @@ static void dashboard(Peer *p, int auth, const Member *member) {
       if (peers[j].room == r && !peers[j].dead)
         used++;
     print(p, "<article><div><strong>%s</strong>", r->title);
+    print(p, "<small>Room #%ld%s</small>", r->id, r->instant ? " &middot; Created in app" : "");
     if (!member && r->owner) {
       Registration owner;
       if (registration_read(r->owner, &owner)) {
@@ -480,6 +496,69 @@ static void registration_post(Peer *p, const char *body, Member *user, const cha
            user->id, secret, production ? "; Secure" : "");
   reply(p, "303 See Other", extra);
 }
+static void fresh_key(Room *room) {
+  char key[KEY_LEN + 1];
+  for (;;) {
+    issue(key);
+    int i = 0;
+    while (i < ROOMS && (!rooms[i].until || strcmp(key, rooms[i].key)))
+      i++;
+    if (i == ROOMS)
+      break;
+  }
+  strcpy(room->key, key);
+}
+
+/* Both the dashboard and the desktop use the same persistent ID sequence.
+   The numeric label alone never authorizes joining or managing a room. */
+static Room *create_room(Peer *p, const char *title, long owner) {
+  int empty = -1, free_slots = 0;
+  for (int i = 0; i < ROOMS; i++) {
+    if (!rooms[i].until) {
+      free_slots++;
+      empty = i;
+    }
+  }
+  if (empty < 0 || (!title && free_slots <= 2)) {
+    reply(p, "409 Conflict", "");
+    print(p, "All rooms are in use.");
+    return NULL;
+  }
+  long id = allocate_room_id();
+  if (!id) {
+    reply(p, "503 Service Unavailable", "");
+    return NULL;
+  }
+  Room *r = &rooms[empty];
+  r->id = id;
+  r->instant = !title;
+  r->owner = owner;
+  strcpy(r->title, title ? title : "Instant meeting");
+  fresh_key(r);
+  r->until = time(NULL) + 8 * 3600;
+  if (r->instant)
+    r->idle_until = time(NULL) + 120;
+  return r;
+}
+
+static void instant_room(Peer *p, const char *source) {
+  int retry = throttle_rooms(source, time(NULL));
+  char extra[192];
+  if (retry) {
+    snprintf(extra, sizeof extra, "Retry-After: %d\r\n", retry);
+    reply(p, "429 Too Many Requests", extra);
+    return;
+  }
+  Room *r = create_room(p, NULL, 0);
+  if (!r)
+    return;
+  snprintf(extra, sizeof extra,
+           "X-Priblizit-Room: %ld\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n", r->id,
+           KEY_LEN);
+  reply(p, "201 Created", extra);
+  queue(p, r->key, KEY_LEN);
+}
+
 static void post(Peer *p, char *path, const char *body, int auth, Member *user,
                  const char *source) {
   char val[512];
@@ -560,17 +639,8 @@ static void post(Peer *p, char *path, const char *body, int auth, Member *user,
     for (char *s = val; *s; s++)
       if ((unsigned char)*s < 32)
         goto invalid;
-    for (int i = 0; i < ROOMS; i++)
-      if (!rooms[i].until) {
-        strcpy(rooms[i].title, val);
-        rooms[i].owner = member ? user->id : 0;
-        issue(rooms[i].key);
-        rooms[i].until = time(NULL) + 8 * 3600;
-        redirect(p, member);
-        return;
-      }
-    reply(p, "409 Conflict", "");
-    print(p, "All rooms are in use.");
+    if (create_room(p, val, member ? user->id : 0))
+      redirect(p, member);
     return;
   }
   if (!strcmp(path, "/manage") && field(body, "key", val, sizeof val)) {
@@ -582,7 +652,9 @@ static void post(Peer *p, char *path, const char *body, int auth, Member *user,
           Room copy = rooms[i];
           end_room(rooms + i);
           rooms[i] = copy;
-          issue(rooms[i].key);
+          fresh_key(rooms + i);
+          if (rooms[i].instant)
+            rooms[i].idle_until = time(NULL) + 120;
         } else if (!strcmp(val, "end"))
           end_room(rooms + i);
         else
@@ -639,6 +711,7 @@ static void upgrade(Peer *p, const char *key, const char *token) {
         accept);
   p->seat = id;
   p->room = r;
+  r->idle_until = 0;
 }
 /* Caddy appends the verified peer at the right edge. Never key the
    limiter on a client-supplied prefix or trust these headers in local mode. */
@@ -679,7 +752,7 @@ static void http(Peer *p) {
     return;
   }
   char *key = NULL, *token = NULL;
-  int auth = 0, length = 0, ws = 0, cross_site = 0;
+  int auth = 0, length = 0, ws = 0, cross_site = 0, create = 0;
   char host_cookie[64] = {0}, source[48];
   strcpy(source, p->source);
   while ((line = strtok(NULL, "\r\n"))) {
@@ -699,6 +772,8 @@ static void http(Peer *p) {
       p->dead = 1;
       return;
     }
+    if (!strcasecmp(line, "X-Priblizit-Create") && !strcmp(v, "1"))
+      create = 1;
     if (!strcasecmp(line, "Sec-WebSocket-Key"))
       key = v;
     if (!strcasecmp(line, "Upgrade") && !strcasecmp(v, "websocket"))
@@ -738,13 +813,21 @@ static void http(Peer *p) {
   if (!strcmp(method, "POST")) {
     if (cross_site)
       reply(p, "403 Forbidden", "");
-    else
+    else if (!strcmp(path, "/api/rooms")) {
+      if (!create || length)
+        reply(p, "400 Bad Request", "");
+      else
+        instant_room(p, source);
+    } else
       post(p, path, req + hlen, auth, &user, source);
   } else if (strcmp(method, "GET"))
     reply(p, "405 Method Not Allowed", "");
   else if (!strcmp(path, "/") || !strncmp(path, "/?", 2)) {
     render_page(p, 0);
     queue(p, landing, sizeof landing - 1);
+  } else if (!strcmp(path, "/admin") || !strcmp(path, "/admin/")) {
+    /* The 0.2 desktop client's Room admin button used this address. */
+    reply(p, "302 Found", "Location: /register\r\n");
   } else if (!strcmp(path, "/register")) {
     if (user.id)
       redirect(p, 1);
@@ -865,6 +948,9 @@ static int import_legacy_rooms(void) {
     strcpy(r->key, key);
     strcpy(r->title, title);
     r->owner = owner;
+    r->id = allocate_room_id();
+    if (!r->id)
+      goto bad;
     r->until = (time_t)expiry;
   }
   if (ferror(f))
@@ -927,7 +1013,8 @@ int server(int port, int external) {
     int count = 1;
     time_t now = time(NULL);
     for (int i = 0; i < ROOMS; i++)
-      if (rooms[i].until && rooms[i].until <= now)
+      if (rooms[i].until &&
+          (rooms[i].until <= now || (rooms[i].idle_until && rooms[i].idle_until <= now)))
         end_room(rooms + i);
     for (Peer *p = peers; p < peers + CLIENTS; p++)
       if (p->active) {
