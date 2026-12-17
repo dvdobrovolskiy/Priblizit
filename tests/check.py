@@ -51,23 +51,25 @@ def check():
     installer=exe.with_name('PriblizitSetup.exe')
     if installer.exists() or base.startswith('https://'):
         assert request('/PriblizitSetup.exe')==installer.read_bytes()
-    assert b'Sign in' in request('/admin')
+    assert b'/superadmin' not in landing and b'/admin' not in landing
+    request('/admin',404)
+    assert b'Sign in' in request('/superadmin')
     assert request('/Priblizit.exe')==exe.read_bytes()
-    request('/login',403,password='wrong')
-    request('/create',403,title='no')
-    home=request('/login',password=os.environ['PRIBLIZIT_ADMIN'])
+    request('/superadmin/login',403,password='wrong')
+    request('/superadmin/create',403,title='no')
+    home=request('/superadmin/login',password=os.environ['PRIBLIZIT_ADMIN'])
     csrf=re.search(r'name=csrf value=(\w+)',home.decode()).group(1)
-    request('/create',403,csrf='bad',title='no')
-    request('/create',400,csrf=csrf,title='<b>')
+    request('/superadmin/create',403,csrf='bad',title='no')
+    request('/superadmin/create',400,csrf=csrf,title='<b>')
     before=keys(home)
     names=['Test '+secrets.token_hex(4) for _ in range(2)]
     def create(name):
-        return keys(request('/create',csrf=csrf,title=name))
+        return keys(request('/superadmin/create',csrf=csrf,title=name))
     first=create(names[0])
     k,=first-before
     k2,=create(names[1])-first
     def manage(key,act):
-        return request('/manage',key=key,csrf=csrf,act=act)
+        return request('/superadmin/manage',key=key,csrf=csrf,act=act)
     try:
         rejected('0'*32,403)
         with ws(k) as a, ws(k) as b, ws(k2) as other:
@@ -105,11 +107,11 @@ def check():
             for p in probes:
                 if p.poll() is None: p.kill()
     finally:
-        for key in keys(request('/admin'))-before:
+        for key in keys(request('/superadmin'))-before:
             if key in (k,k2): manage(key,'end')
         rejected(k,403)
-        request('/logout',csrf=csrf)
-        assert b'Sign in' in request('/admin')
+        request('/superadmin/logout',csrf=csrf)
+        assert b'Sign in' in request('/superadmin')
 
 if __name__=='__main__':
     if len(sys.argv)>1:

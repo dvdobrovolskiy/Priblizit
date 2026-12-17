@@ -51,7 +51,8 @@ try:
         page.set_default_timeout(4000)
         assert server.poll() is None
         page.goto('http://127.0.0.1:8080/')
-        page.get_by_text('Room admin',exact=False).first.click()
+        assert not page.locator("a[href*='admin']").count()
+        page.goto('http://127.0.0.1:8080/superadmin')
         page.get_by_placeholder('Admin password').fill(password)
         page.get_by_text('Sign in').click()
         page.get_by_placeholder('Room name').fill('Тест')

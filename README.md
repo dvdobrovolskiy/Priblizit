@@ -2,7 +2,7 @@
 
 [Download Windows setup](https://priblizit.dobrovolskiy.com/PriblizitSetup.exe) · [Portable executable](https://priblizit.dobrovolskiy.com/Priblizit.exe) · [Releases](https://github.com/dvdobrovolskiy/Priblizit/releases)
 
-Priblizit is a small C11 video conferencing app for Windows 11 x64. One portable executable runs the desktop client or a local test server. A Linux build of the same relay serves [the website](https://priblizit.dobrovolskiy.com), [room admin](https://priblizit.dobrovolskiy.com/admin), the Windows download and WebSocket calls.
+Priblizit is a small C11 video conferencing app for Windows 11 x64. One portable executable runs the desktop client or a local test server. A Linux build of the same relay serves [the website](https://priblizit.dobrovolskiy.com), host registration, the Windows download and WebSocket calls.
 
 ## Host a call
 
@@ -18,7 +18,7 @@ There are 16 rooms with four seats each. Each room uses one shared, randomly gen
 
 The browser remembers a host for 30 days using a random session cookie. Display names are unverified and can repeat. Each registration has its own room permissions. Signing out, clearing cookies or changing browsers means registering again. Entering the same name cannot restore access to an earlier registration. Guests with a session key can still join without registering.
 
-The password-protected [superadmin dashboard](https://priblizit.dobrovolskiy.com/admin) manages all rooms. Its [Registrations](https://priblizit.dobrovolskiy.com/admin/registrations) link shows registration numbers, names and UTC timestamps, newest first. Signing in replaces the previous superadmin session.
+The password-protected superadmin dashboard manages all rooms. Its **Registrations** link shows registration numbers, names and UTC timestamps, newest first. Signing in replaces the previous superadmin session.
 
 Registration attempts, including invalid names, are limited to 5 per minute and 30 per hour per IPv4 address or IPv6 /64. The service also allows 60 attempts per minute across all addresses. Throttled requests receive HTTP 429 and a Retry-After header. Counters stay in memory and reset on restart. The limits apply to registration only.
 
@@ -78,7 +78,7 @@ Start-Process -FilePath "$PWD\dist\Priblizit.exe" -WorkingDirectory "$PWD\dist" 
 .\dist\Priblizit.exe --local
 ```
 
-Open [local admin](http://127.0.0.1:8080/admin) and paste the password. Stop the process with the ID printed by Start-Process when finished. Local traffic stays on loopback and uses plain HTTP.
+Open the local superadmin address directly and paste the password. Stop the process with the ID printed by Start-Process when finished. Local traffic stays on loopback and uses plain HTTP.
 
 For a Linux server build with OpenSSL development headers, run `cmake -S . -B build && cmake --build build`. Set `PRIBLIZIT_ADMIN` and run `./build/Priblizit 8080` from the directory containing both Windows downloads. The additional `--proxy` argument enables the external interface and Secure cookies for use behind a TLS proxy.
 

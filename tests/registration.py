@@ -54,14 +54,21 @@ def check(db):
     process = start(db)
     try:
         admin, host, stranger = Browser(), Browser(), Browser()
-        listing = '/admin/registrations'
+        listing = '/superadmin/registrations'
         host.request(listing, 403)
+        for path in ('/', '/register', '/rooms'):
+            public = host.request(path)
+            assert '/superadmin' not in public and '/admin' not in public
+        for path in ('/admin', '/admin/', '/admin/registrations', '/login'):
+            host.request(path, 404)
+        host.request('/login', 404, password='wrong')
+        assert 'Sign in' in host.request('/superadmin/')
         assert 'Choose your name' in host.request('/rooms')
         home = host.request('/register', name='  Юлия <b>&  ')
         assert 'Юлия &lt;b&gt;&amp;' in home
         assert 'My rooms' in host.request('/register', name='Duplicate post')
         host.request(listing, 403)
-        host.request('/create', 403, csrf=csrf(home), title='Forbidden')
+        host.request('/superadmin/create', 403, csrf=csrf(home), title='Forbidden')
         host.request('/rooms/create', 403, csrf='x', title='Forbidden')
         rooms = host.request('/rooms/create', csrf=csrf(home), title='Project meeting')
         key = re.search('<code>([0-9a-f]{32})</code>', rooms).group(1)
@@ -70,7 +77,7 @@ def check(db):
         for action in ('rotate', 'end'):
             stranger.request('/rooms/manage', 400, csrf=csrf(other), key=key, act=action)
         assert key in host.request('/rooms')
-        admin_home = admin.request('/login', password=password)
+        admin_home = admin.request('/superadmin/login', password=password)
         assert key in admin_home and 'Registrations (2)' in admin_home
         assert admin.request(listing).count('Юлия &lt;b&gt;&amp;') == 2
         for i, bad in enumerate(('   ', '\u200b', 'X' * 65)):
@@ -92,8 +99,8 @@ def check(db):
         process = start(db)
         assert 'My rooms' in host.request('/rooms')
         admin.request(listing, 403)
-        assert 'Registrations (2)' in admin.request('/login', password=password)
-        admin.request('/logout', csrf=csrf(admin.request('/admin')))
+        assert 'Registrations (2)' in admin.request('/superadmin/login', password=password)
+        admin.request('/superadmin/logout', csrf=csrf(admin.request('/superadmin')))
         admin.request(listing, 403)
         print('Host isolation, superadmin permissions, throttle, logout and restart passed')
         with sync_playwright() as pw:
@@ -112,7 +119,8 @@ def check(db):
             page.get_by_role('button', name='Create room').click()
             page.locator('code').wait_for()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            page.get_by_text('Room admin', exact=False).first.click()
+            assert not page.locator("a[href*='admin']").count()
+            page.goto(base + '/superadmin')
             page.get_by_label('Admin password').fill(password)
             page.get_by_text('Sign in').click()
             page.get_by_text('Registrations (3)').click()

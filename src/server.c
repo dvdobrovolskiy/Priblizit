@@ -263,12 +263,15 @@ static void reply(Peer *p, const char *status, const char *extra) {
         status, extra);
   p->closing = 1;
 }
-static void page(Peer *p) {
-  reply(p, "200 OK", "Content-Type: text/html; charset=utf-8\r\n");
+static void render_page(Peer *p, int admin) {
+  reply(p, "200 OK",
+        admin ? "Content-Type: text/html; charset=utf-8\r\n"
+                "X-Robots-Tag: noindex, nofollow\r\n"
+              : "Content-Type: text/html; charset=utf-8\r\n");
   queue(p, head, sizeof head - 1);
 }
 static void redirect(Peer *p, int member) {
-  reply(p, "303 See Other", member ? "Location: /rooms\r\n" : "Location: /admin\r\n");
+  reply(p, "303 See Other", member ? "Location: /rooms\r\n" : "Location: /superadmin\r\n");
 }
 static void escape_name(char *out, const char *name) {
   for (; *name; name++) {
@@ -308,12 +311,12 @@ static void signup_page(Peer *p, const char *error) {
         error ? "<p role=alert>Use a visible name up to 64 UTF-8 bytes long.</p>" : "");
 }
 static void list_registrations(Peer *p, long before) {
-  page(p);
+  render_page(p, 1);
   long total = registration_count();
   long first = before > 0 && before <= total ? before - 1 : total;
   long bottom = first > 25 ? first - 24 : 1;
   print(p,
-        "<main class=panel><a href=/admin>&larr; Meeting rooms</a>"
+        "<main class=panel><a href=/superadmin>&larr; Meeting rooms</a>"
         "<h1>Registrations <em>%ld</em></h1><p>Names are unverified. Each registration has its own "
         "number.</p>",
         total);
@@ -334,32 +337,37 @@ static void list_registrations(Peer *p, long before) {
     print(p, "<article><strong><bdi>%s</bdi></strong><span>#%ld &middot; %s</span></article>", name,
           id, date);
   }
-  print(p, "<footer><a href=/admin/registrations>Newest first</a>");
+  print(p, "<footer><a href=/superadmin/registrations>Newest first</a>");
   if (bottom > 1)
-    print(p, "<a href='/admin/registrations?before=%ld'>Older registrations &rarr;</a>", bottom);
+    print(p, "<a href='/superadmin/registrations?before=%ld'>Older registrations &rarr;</a>",
+          bottom);
   print(p, "</footer></main>");
 }
 static void dashboard(Peer *p, int auth, const Member *member) {
-  page(p);
+  render_page(p, member == NULL);
   if (!auth && !member) {
-    print(p, "<main class=panel><h1>Superadmin</h1><form class=row method=post action=/login>"
-             "<input name=password type=password placeholder='Admin password' aria-label='Admin "
-             "password' autocomplete=current-password required>"
-             "<button>Sign in</button></form><footer><a href=/register>Register as a host "
-             "&rarr;</a></footer></main>");
+    print(
+        p,
+        "<main class=panel><h1>Superadmin</h1><form class=row method=post action=/superadmin/login>"
+        "<input name=password type=password placeholder='Admin password' aria-label='Admin "
+        "password' autocomplete=current-password required>"
+        "<button>Sign in</button></form><footer><a href=/register>Register as a host "
+        "&rarr;</a></footer></main>");
     return;
   }
-  const char *prefix = member ? "/rooms" : "", *csrf = member ? member->csrf : admin_csrf;
+  const char *prefix = member ? "/rooms" : "/superadmin",
+             *csrf = member ? member->csrf : admin_csrf;
   print(p, "<main class=panel>");
   if (member) {
     char name[NAME_BYTES * 5 + 1];
     escape_name(name, member->record.name);
     print(p, "<small>Signed in as <bdi>%s</bdi></small><h1>My rooms</h1>", name);
   } else
-    print(p,
-          "<div class=row><strong>Superadmin</strong><a class=admin "
-          "href=/admin/registrations>Registrations (%ld) &rarr;</a></div><h1>Meeting rooms</h1>",
-          registration_count());
+    print(
+        p,
+        "<div class=row><strong>Superadmin</strong><a class=navlink "
+        "href=/superadmin/registrations>Registrations (%ld) &rarr;</a></div><h1>Meeting rooms</h1>",
+        registration_count());
   print(p,
         "<form class=row method=post action=%s/create>"
         "<input type=hidden name=csrf value=%s><input name=title placeholder='Room name' "
@@ -404,7 +412,7 @@ static void dashboard(Peer *p, int auth, const Member *member) {
   print(p,
         "<footer><a href=%s>Refresh rooms</a><form method=post action=%s/logout><input type=hidden "
         "name=csrf value=%s><button class=plain>Sign out</button></form></footer></main>",
-        member ? "/rooms" : "/admin", prefix, csrf);
+        member ? "/rooms" : "/superadmin", prefix, csrf);
 }
 /* Return a bounded, decoded application/x-www-form-urlencoded field. */
 static int field(const char *body, const char *key, char *dst, int cap) {
@@ -482,7 +490,7 @@ static void post(Peer *p, char *path, const char *body, int auth, Member *user,
       registration_post(p, body, user, source);
     return;
   }
-  if (!strcmp(path, "/login")) {
+  if (!strcmp(path, "/superadmin/login")) {
     static time_t window;
     static int failures;
     if (time(NULL) - window >= 30) {
@@ -506,7 +514,8 @@ static void post(Peer *p, char *path, const char *body, int auth, Member *user,
     expires = time(NULL) + 8 * 3600;
     char extra[256];
     snprintf(extra, sizeof extra,
-             "Location: /admin\r\nSet-Cookie: pz=%s; Path=/; HttpOnly; SameSite=Strict; "
+             "Location: /superadmin\r\nSet-Cookie: pz_admin=%s; Path=/superadmin; HttpOnly; "
+             "SameSite=Strict; "
              "Max-Age=28800%s\r\n",
              session, production ? "; Secure" : "");
     reply(p, "303 See Other", extra);
@@ -516,7 +525,13 @@ static void post(Peer *p, char *path, const char *body, int auth, Member *user,
      without giving a member action the superadmin's authority. */
   int member = !strncmp(path, "/rooms/", 7);
   if (member)
-    path += 6;
+    path += strlen("/rooms");
+  else if (!strncmp(path, "/superadmin/", sizeof("/superadmin")))
+    path += strlen("/superadmin");
+  else {
+    reply(p, "404 Not Found", "");
+    return;
+  }
   const char *csrf = member ? user->csrf : admin_csrf;
   if (!(member ? user->id > 0 : auth) || !field(body, "csrf", val, sizeof val) ||
       !equal(val, csrf)) {
@@ -534,7 +549,8 @@ static void post(Peer *p, char *path, const char *body, int auth, Member *user,
     } else {
       expires = 0;
       session[0] = 0;
-      reply(p, "303 See Other", "Location: /admin\r\nSet-Cookie: pz=; Path=/; Max-Age=0\r\n");
+      reply(p, "303 See Other",
+            "Location: /superadmin\r\nSet-Cookie: pz_admin=; Path=/superadmin; Max-Age=0\r\n");
     }
     return;
   }
@@ -704,8 +720,8 @@ static void http(Peer *p) {
             host_cookie[n] = 0;
           }
         }
-        if (expires > time(NULL) && !strncmp(q, "pz=", 3) && strcspn(q + 3, ";") == KEY_LEN &&
-            !memcmp(q + 3, session, KEY_LEN))
+        if (expires > time(NULL) && !strncmp(q, "pz_admin=", 9) && strcspn(q + 9, ";") == KEY_LEN &&
+            !memcmp(q + 9, session, KEY_LEN))
           auth = 1;
         q = strchr(q, ';');
         if (q)
@@ -727,7 +743,7 @@ static void http(Peer *p) {
   } else if (strcmp(method, "GET"))
     reply(p, "405 Method Not Allowed", "");
   else if (!strcmp(path, "/") || !strncmp(path, "/?", 2)) {
-    page(p);
+    render_page(p, 0);
     queue(p, landing, sizeof landing - 1);
   } else if (!strcmp(path, "/register")) {
     if (user.id)
@@ -739,14 +755,15 @@ static void http(Peer *p) {
       reply(p, "303 See Other", "Location: /register\r\n");
     else
       dashboard(p, 0, &user);
-  } else if (!strcmp(path, "/admin"))
+  } else if (!strcmp(path, "/superadmin") || !strcmp(path, "/superadmin/"))
     dashboard(p, auth, NULL);
-  else if (!strcmp(path, "/admin/registrations") ||
-           !strncmp(path, "/admin/registrations?before=", 28)) {
+  else if (!strcmp(path, "/superadmin/registrations") ||
+           !strncmp(path, "/superadmin/registrations?before=",
+                    strlen("/superadmin/registrations?before="))) {
     if (!auth)
       reply(p, "403 Forbidden", "");
     else
-      list_registrations(p, strlen(path) > 28 ? strtol(path + 28, NULL, 10) : 0);
+      list_registrations(p, strchr(path, '=') ? strtol(strchr(path, '=') + 1, NULL, 10) : 0);
   } else if (!strcmp(path, "/health")) {
     reply(p, "200 OK", "");
     print(p, "ok");
@@ -810,8 +827,8 @@ static void io(Peer *p, int events, time_t now) {
   }
 }
 #ifndef _WIN32
-/* One-time handoff for a running pre-registration relay. The operator supplies
-   the original expiration, key and title separated by tabs in the private
+/* One-time handoff for a running relay. The operator supplies
+   expiration, key, title and optional owner separated by tabs in the private
    data volume. Never persist these keys as part of the registration list. */
 static int import_legacy_rooms(void) {
   const char *path = "/data/rooms.once";
@@ -831,6 +848,14 @@ static int import_legacy_rooms(void) {
     key[KEY_LEN] = 0;
     char *title = key + KEY_LEN + 1;
     title[strcspn(title, "\r\n")] = 0;
+    long owner = 0;
+    char *owner_id = strchr(title, '\t');
+    if (owner_id) {
+      *owner_id++ = 0;
+      owner = strtol(owner_id, &end, 10);
+      if (end == owner_id || *end || owner < 0 || owner > registration_count())
+        goto bad;
+    }
     if (!*title || strlen(title) >= sizeof rooms[0].title || strpbrk(title, "<>&\"'\t") ||
         expiry > time(NULL) + 8 * 3600)
       goto bad;
@@ -839,6 +864,7 @@ static int import_legacy_rooms(void) {
     Room *r = &rooms[count++];
     strcpy(r->key, key);
     strcpy(r->title, title);
+    r->owner = owner;
     r->until = (time_t)expiry;
   }
   if (ferror(f))

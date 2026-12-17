@@ -11,7 +11,7 @@ static const char head[] =
     "nav,footer,article{justify-content:space-between}nav{padding:30px 0;border-bottom:1px solid "
     "#dcdedb}"
     ".logo{text-decoration:none;letter-spacing:-1px;font-size:26px;font-weight:750;gap:10px}"
-    ".admin{font-size:15px;text-decoration:none;font-weight:600}.admin:hover{text-decoration:"
+    ".navlink{font-size:15px;text-decoration:none;font-weight:600}.navlink:hover{text-decoration:"
     "underline}"
     ".hero{display:grid;align-items:center;grid-template-columns:1fr "
     "1.06fr;gap:4%;padding:clamp(46px,6.1vw,90px) 0}"
@@ -47,14 +47,12 @@ static const char head[] =
     "label,.signup>small:first-child{font-weight:600}.signup>small:first-child{letter-spacing:."
     "13em;color:#2755d9}"
     ".panel h1{margin-top:16px}.panel article{overflow-wrap:anywhere}.panel article>*{min-width:0}"
-    "[role=alert]{color:#a12727}nav .row{gap:20px}@media(max-width:550px){nav "
-    ".row{width:100%;justify-content:space-between}.panel h1{font-size:38px}}"
+    "[role=alert]{color:#a12727}@media(max-width:550px){.panel h1{font-size:38px}}"
     "</style><nav><a class=logo href= /><svg width=37 height=37 viewBox='0 0 40 40' "
     "aria-hidden=true>"
     "<rect width=40 height=40 rx=12 fill='#2755d9' /><path fill=white d='M8 12H20Q25 12 25 "
     "17V23Q25 28 20 28H8Z M27 17L33 13V27L27 23Z' />"
-    "</svg>Priblizit</a><div class=row><a class=admin href=/register>Host a room</a><a class=admin "
-    "href=/admin>Room admin &nbsp;&#8599;</a></div></nav>";
+    "</svg>Priblizit</a><a class=navlink href=/register>Host a room</a></nav>";
 
 static const char landing[] =
     "<main><div class=hero><div><h1>Come a<br>little <em>closer.</em></h1>"
