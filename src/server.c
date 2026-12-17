@@ -453,18 +453,22 @@ static void diagnostics(Peer *p) {
   fclose(in);
 }
 
-static void dashboard(Peer *p, int auth, const Member *member) {
+static void admin_login(Peer *p, int for_diagnostics) {
+  render_page(p, 1);
+  print(p, "<main class=panel><h1>Superadmin</h1>");
+  if (for_diagnostics)
+    print(p, "<p>Sign in to view video diagnostics.</p>");
+  print(p, "<form class=row method=post action=/superadmin/login>");
+  if (for_diagnostics)
+    print(p, "<input type=hidden name=next value=diagnostics>");
+  print(p, "<input name=password type=password placeholder='Admin password' aria-label='Admin "
+           "password' autocomplete=current-password required>"
+           "<button>Sign in</button></form><footer><a href=/register>Register as a host "
+           "&rarr;</a></footer></main>");
+}
+
+static void dashboard(Peer *p, const Member *member) {
   render_page(p, member == NULL);
-  if (!auth && !member) {
-    print(
-        p,
-        "<main class=panel><h1>Superadmin</h1><form class=row method=post action=/superadmin/login>"
-        "<input name=password type=password placeholder='Admin password' aria-label='Admin "
-        "password' autocomplete=current-password required>"
-        "<button>Sign in</button></form><footer><a href=/register>Register as a host "
-        "&rarr;</a></footer></main>");
-    return;
-  }
   const char *prefix = member ? "/rooms" : "/superadmin",
              *csrf = member ? member->csrf : admin_csrf;
   print(p, "<main class=panel>");
@@ -687,12 +691,15 @@ static void post(Peer *p, char *path, const char *body, int auth, Member *user,
     issue(session);
     issue(admin_csrf);
     expires = time(NULL) + 8 * 3600;
+    const char *destination = field(body, "next", val, sizeof val) && !strcmp(val, "diagnostics")
+                                  ? "/superadmin/diagnostics"
+                                  : "/superadmin";
     char extra[256];
     snprintf(extra, sizeof extra,
-             "Location: /superadmin\r\nSet-Cookie: pz_admin=%s; Path=/superadmin; HttpOnly; "
+             "Location: %s\r\nSet-Cookie: pz_admin=%s; Path=/superadmin; HttpOnly; "
              "SameSite=Strict; "
              "Max-Age=28800%s\r\n",
-             session, production ? "; Secure" : "");
+             destination, session, production ? "; Secure" : "");
     reply(p, "303 See Other", extra);
     return;
   }
@@ -933,14 +940,18 @@ static void http(Peer *p) {
     if (!user.id)
       reply(p, "303 See Other", "Location: /register\r\n");
     else
-      dashboard(p, 0, &user);
-  } else if (!strcmp(path, "/superadmin") || !strcmp(path, "/superadmin/"))
-    dashboard(p, auth, NULL);
-  else if (!strcmp(path, "/superadmin/diagnostics")) {
+      dashboard(p, &user);
+  } else if (!strcmp(path, "/superadmin") || !strcmp(path, "/superadmin/")) {
+    if (auth)
+      dashboard(p, NULL);
+    else
+      admin_login(p, 0);
+  } else if (!strcmp(path, "/superadmin/diagnostics") ||
+             !strcmp(path, "/superadmin/diagnostics/")) {
     if (auth)
       diagnostics(p);
     else
-      reply(p, "403 Forbidden", "");
+      admin_login(p, 1);
   } else if (!strcmp(path, "/superadmin/registrations") ||
              !strncmp(path, "/superadmin/registrations?before=",
                       strlen("/superadmin/registrations?before="))) {

@@ -59,7 +59,9 @@ def check(db):
         home = admin.request('/superadmin/login', password=password)
         assert 'Registrations (0)' in home
         assert '/superadmin/diagnostics' in home
-        Browser().request('/superadmin/diagnostics',403)
+        login = Browser().request('/superadmin/diagnostics')
+        assert 'Sign in to view video diagnostics' in login
+        assert identifier.hex() not in login and 'send_fps=' not in login
         diagnostics = admin.request('/superadmin/diagnostics')
         assert diagnostics.count('client=') == 1
         assert f'room={room_id} seat=0 client={identifier.hex()}' in diagnostics

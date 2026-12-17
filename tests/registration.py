@@ -56,7 +56,10 @@ def check(db):
         admin, host, stranger = Browser(), Browser(), Browser()
         listing = '/superadmin/registrations'
         host.request(listing, 403)
-        host.request('/superadmin/diagnostics', 403)
+        diagnostics = '/superadmin/diagnostics'
+        assert 'Sign in to view video diagnostics' in host.request(diagnostics)
+        assert 'Sign in' in host.request(diagnostics + '/')
+        host.request('/superadmin/login', 403, password='wrong', next='diagnostics')
         for path in ('/', '/register', '/rooms'):
             public = host.request(path)
             assert '/superadmin' not in public and '/admin' not in public
@@ -72,7 +75,7 @@ def check(db):
         assert 'Юлия &lt;b&gt;&amp;' in home
         assert 'My rooms' in host.request('/register', name='Duplicate post')
         host.request(listing, 403)
-        host.request('/superadmin/diagnostics', 403)
+        assert 'Sign in to view video diagnostics' in host.request(diagnostics)
         host.request('/superadmin/create', 403, csrf=csrf(home), title='Forbidden')
         host.request('/rooms/create', 403, csrf='x', title='Forbidden')
         rooms = host.request('/rooms/create', csrf=csrf(home), title='Project meeting')
@@ -104,9 +107,12 @@ def check(db):
         process = start(db)
         assert 'My rooms' in host.request('/rooms')
         admin.request(listing, 403)
-        assert 'Registrations (2)' in admin.request('/superadmin/login', password=password)
+        assert 'Sign in' in admin.request(diagnostics)
+        assert 'Registrations (2)' in admin.request('/superadmin/login', password=password,
+                                                    next='https://example.invalid/')
         admin.request('/superadmin/logout', csrf=csrf(admin.request('/superadmin')))
         admin.request(listing, 403)
+        assert 'Sign in' in admin.request(diagnostics)
         print('Host isolation, superadmin permissions, throttle, logout and restart passed')
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel='chrome', headless=True)
@@ -125,9 +131,12 @@ def check(db):
             page.locator('code').wait_for()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             assert not page.locator("a[href*='admin']").count()
-            page.goto(base + '/superadmin')
+            page.goto(base + diagnostics)
             page.get_by_label('Admin password').fill(password)
-            page.get_by_text('Sign in').click()
+            page.get_by_role('button', name='Sign in').click()
+            page.get_by_text('No video diagnostics yet.').wait_for()
+            assert page.url == base + diagnostics
+            page.goto(base + '/superadmin')
             page.get_by_text('Registrations (3)').click()
             assert page.locator('article').count() == 3
             assert 'Browser test' in page.locator('article').first.inner_text()
