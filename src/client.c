@@ -1,4 +1,5 @@
 #include "client.h"
+#include "direct.h"
 #include <stdio.h>
 #include <objbase.h>
 #include <stdlib.h>
@@ -7,10 +8,14 @@ App app;
 typedef struct {
   BYTE *data;
   unsigned generation;
-  int length;
+  int length, direct;
 } Incoming;
 typedef struct {
   Incoming inbox[SEATS];
+  Direct *direct;
+  CRITICAL_SECTION media;
+  Audio *players[SEATS];
+  DWORD previous[SEATS];
   BYTE *scratch;
   HINTERNET ws;
   volatile LONG done;
@@ -129,9 +134,26 @@ done:
   return 0;
 }
 
+/* One WebSocket copy covers every peer that still needs a relay.
+   The spare byte ahead of packet holds the masked message type. */
+static int send_media(Call *c, BYTE *packet, int length) {
+  if (c->direct) {
+    unsigned relay = direct_send(c->direct, packet[0], packet + 1, length - 1);
+    if (!relay)
+      return 1;
+    packet[-1] = packet[0] == 'V' ? 'v' : 'a';
+    packet[0] = (BYTE)relay;
+    packet--;
+    length++;
+  }
+  InterlockedExchangeAdd(&app.metrics[RELAY_TX], length);
+  return transmit(c->ws, packet, length);
+}
+
 static DWORD WINAPI send_worker(void *arg) {
   Call *c = arg;
-  BYTE *packet = malloc(MAX_MEDIA + 1);
+  BYTE *storage = malloc(MAX_MEDIA + 2);
+  BYTE *packet = storage ? storage + 1 : NULL;
   Audio *input = NULL;
   DWORD heartbeat = GetTickCount(), audio = 0;
   const DWORD started = heartbeat;
@@ -162,7 +184,7 @@ static DWORD WINAPI send_worker(void *arg) {
     if (app.probe && now - audio >= 40) {
       packet[0] = 'A';
       memset(packet + 1, 37, PCM_BYTES);
-      if (!transmit(c->ws, packet, PCM_BYTES + 1))
+      if (!send_media(c, packet, PCM_BYTES + 1))
         break;
       audio = now;
     }
@@ -175,7 +197,7 @@ static DWORD WINAPI send_worker(void *arg) {
         refresh();
       } else if (record_audio(input, packet + 1) && app.mic) {
         packet[0] = 'A';
-        if (!transmit(c->ws, packet, PCM_BYTES + 1))
+        if (!send_media(c, packet, PCM_BYTES + 1))
           break;
       }
     } else if (input) {
@@ -192,7 +214,9 @@ static DWORD WINAPI send_worker(void *arg) {
       if (n && app.cam) {
         LONGLONG begin = ticks();
         packet[0] = 'V';
-        if (!transmit(c->ws, packet, n + 1))
+        if (c->direct && !streaming && !transmit(c->ws, "S", 1))
+          break;
+        if (!send_media(c, packet, n + 1))
           break;
         measure(SEND_US, begin);
         InterlockedIncrement(&app.metrics[SENT]);
@@ -214,7 +238,7 @@ done:
       transmit(c->ws, packet, REPORT_SIZE + 1);
   }
   close_audio(input);
-  free(packet);
+  free(storage);
   if (!InterlockedExchange(&c->done, 1))
     WinHttpWebSocketShutdown(c->ws, 1000, NULL, 0);
   return 0;
@@ -250,7 +274,7 @@ static DWORD WINAPI decode_worker(void *arg) {
       }
       next = (id + 1) % SEATS;
       Incoming *in = &c->inbox[id];
-      int length = in->length;
+      int length = in->length, direct = in->direct;
       unsigned generation = in->generation;
       BYTE *prev = work;
       work = in->data;
@@ -269,8 +293,11 @@ static DWORD WINAPI decode_worker(void *arg) {
       /* A leave, new participant or camera-off cancels in-flight work. */
       if (in->generation == generation) {
         Tile *tile = &app.tiles[id];
-        if (app.probe && abs(tmp->bgr[100][302] - 180) < 15)
+        if (app.probe && abs(tmp->bgr[100][302] - 180) < 15) {
           InterlockedIncrement(&app.got_video);
+          if (direct)
+            InterlockedIncrement(&app.direct_video);
+        }
         Frame *old = tile->frame;
         tile->frame = tmp;
         tmp = old;
@@ -285,11 +312,55 @@ static DWORD WINAPI decode_worker(void *arg) {
   CoUninitialize();
   return 0;
 }
-static void receive(HINTERNET ws, long room) {
+static void consume(Call *c, int id, int type, const BYTE *data, int n, int direct) {
+  EnterCriticalSection(&c->media);
+  if (type == 'A' && n == PCM_BYTES) {
+    if (app.probe) {
+      if (*data == 37 && data[n - 1] == 37) {
+        InterlockedIncrement(&app.got_audio);
+        if (direct)
+          InterlockedIncrement(&app.direct_audio);
+      }
+    } else {
+      if (!c->players[id])
+        c->players[id] = open_audio(0);
+      if (!c->players[id])
+        status(L"Speaker unavailable");
+      play_audio(c->players[id], data);
+    }
+  } else if (type == 'V' && n > 4 && n <= MAX_MEDIA) {
+    DWORD now = GetTickCount();
+    if (c->previous[id]) {
+      DWORD gap = now - c->previous[id];
+      if (gap > (DWORD)app.metrics[MAX_GAP_MS])
+        InterlockedExchange(&app.metrics[MAX_GAP_MS], (LONG)gap);
+    }
+    c->previous[id] = now;
+    InterlockedIncrement(&app.metrics[RECEIVED]);
+    InterlockedIncrement(&app.metrics[RX_SEAT0 + id]);
+    InterlockedExchangeAdd(&app.metrics[RX_BYTES], n);
+    EnterCriticalSection(&app.lock);
+    Incoming *in = &c->inbox[id];
+    if (in->length && !app.hidden)
+      InterlockedIncrement(&app.metrics[RX_REPLACED]);
+    memcpy(in->data + 2, data, n);
+    in->length = n;
+    in->direct = direct;
+    LeaveCriticalSection(&app.lock);
+    if (!app.hidden)
+      SetEvent(app.decode_ready);
+  }
+  LeaveCriticalSection(&c->media);
+}
+
+static void udp_media(void *context, int seat, int type, const BYTE *data, int n) {
+  consume(context, seat, type, data, n, 1);
+}
+
+static void receive(HINTERNET ws, long room, const WCHAR *token) {
   Call call = {.ws = ws, .last = (LONG)GetTickCount(), .room = room};
-  DWORD previous[SEATS] = {0};
+  InitializeCriticalSection(&call.media);
   HANDLE sender = NULL, decoder = NULL;
-  Audio *players[SEATS] = {0};
   enum { PACKET = MAX_MEDIA + 2 };
   BYTE *pool = malloc((SEATS + 2) * PACKET);
   BYTE *buf = pool;
@@ -320,6 +391,7 @@ static void receive(HINTERNET ws, long room) {
     BYTE *data = buf + 2;
     Tile *tile = &app.tiles[id];
     if (type == 'W' && !sender) {
+      call.direct = direct_open(token, id, udp_media, &call);
       EnterCriticalSection(&app.lock);
       call.seat = id;
       log_report(room, id, 0, NULL);
@@ -342,65 +414,32 @@ static void receive(HINTERNET ws, long room) {
       InterlockedExchange(&app.metrics[RTT_MS], (LONG)(GetTickCount() - (DWORD)call.ping));
       continue;
     }
-    if (type == 'A' && n == PCM_BYTES) {
-      if (app.probe) {
-        if (*data == 37 && data[n - 1] == 37)
-          InterlockedIncrement(&app.got_audio);
-      } else {
-        if (!players[id])
-          players[id] = open_audio(0);
-        if (!players[id])
-          status(L"Speaker unavailable");
-        play_audio(players[id], data);
-      }
+    if (type == 'A' || type == 'V') {
+      consume(&call, id, type, data, n, 0);
       continue;
     }
+    direct_signal(call.direct, id, type, data, n);
+    if (type == 'P' || type == 'S')
+      continue;
+    if (type != 'N' && type != 'L' && type != 'C')
+      continue;
+    EnterCriticalSection(&call.media);
     if (type == 'L') {
-      close_audio(players[id]);
-      players[id] = NULL;
+      close_audio(call.players[id]);
+      call.players[id] = NULL;
     }
-    if (type == 'V') {
-      DWORD now = GetTickCount();
-      if (previous[id]) {
-        DWORD gap = now - previous[id];
-        if (gap > (DWORD)app.metrics[MAX_GAP_MS])
-          InterlockedExchange(&app.metrics[MAX_GAP_MS], (LONG)gap);
-      }
-      previous[id] = now;
-      InterlockedIncrement(&app.metrics[RECEIVED]);
-      InterlockedIncrement(&app.metrics[RX_SEAT0 + id]);
-      InterlockedExchangeAdd(&app.metrics[RX_BYTES], n);
-    } else if (type == 'C' || type == 'L' || type == 'N')
-      previous[id] = 0;
+    call.previous[id] = 0;
     EnterCriticalSection(&app.lock);
-    if (type == 'N') {
+    if (type == 'N')
       from_utf8(tile->name, NAME_BYTES + 1, data, n);
-      tile->video = 0;
-    }
-    if (type == 'L') {
+    if (type == 'L')
       tile->name[0] = 0;
-      tile->video = 0;
-    }
-    if (type == 'C')
-      tile->video = 0;
-    Incoming *in = &call.inbox[id];
-    if (type == 'V') {
-      if (in->length && !app.hidden)
-        InterlockedIncrement(&app.metrics[RX_REPLACED]);
-      BYTE *prev = in->data;
-      in->data = buf;
-      in->length = n;
-      buf = prev;
-    } else {
-      in->length = 0;
-      in->generation++;
-    }
+    tile->video = 0;
+    call.inbox[id].length = 0;
+    call.inbox[id].generation++;
     LeaveCriticalSection(&app.lock);
-    if (type == 'V') {
-      if (!app.hidden)
-        SetEvent(app.decode_ready);
-    } else
-      refresh();
+    LeaveCriticalSection(&call.media);
+    refresh();
   }
 done:
   InterlockedExchange(&call.done, 1);
@@ -416,8 +455,10 @@ done:
     WaitForSingleObject(sender, INFINITE);
     CloseHandle(sender);
   }
+  direct_close(call.direct);
+  DeleteCriticalSection(&call.media);
   for (int i = 0; i < SEATS; i++)
-    close_audio(players[i]);
+    close_audio(call.players[i]);
   free(pool);
   EnterCriticalSection(&app.lock);
   for (int i = 0; i <= SEATS; i++) {
@@ -470,7 +511,7 @@ static DWORD connect_call(void) {
   HINTERNET session = NULL, host = NULL, request = NULL, ws = NULL;
   DWORD code = 0, len = sizeof code;
   WCHAR auth[96];
-  session = WinHttpOpen(L"Priblizit/0.5", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
+  session = WinHttpOpen(L"Priblizit/0.6", WINHTTP_ACCESS_TYPE_NO_PROXY, NULL, NULL, 0);
   if (!session)
     goto done;
   WinHttpSetTimeouts(session, 5000, 6000, 6000, 20000);
@@ -484,7 +525,9 @@ static DWORD connect_call(void) {
       goto done;
     code = 0;
   }
-  swprintf(auth, 96, L"Authorization: Bearer %ls\r\n", app.key);
+  int allow_direct = !getenv("PRIBLIZIT_RELAY_ONLY");
+  swprintf(auth, 96, L"Authorization: Bearer %ls\r\n%ls", app.key,
+           allow_direct ? L"X-Priblizit-P2P: 1\r\n" : L"");
   request = WinHttpOpenRequest(host, L"GET", L"/call", NULL, NULL, NULL,
                                app.local_port ? 0 : WINHTTP_FLAG_SECURE);
   if (!request)
@@ -507,6 +550,12 @@ static DWORD connect_call(void) {
                           NULL) &&
       _wtol(header) > 0)
     room = _wtol(header);
+  WCHAR token[KEY_LEN + 1] = {0};
+  len = sizeof token;
+  if (!allow_direct ||
+      !WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, L"X-Priblizit-P2P", token, &len, NULL) ||
+      len != KEY_LEN * sizeof(WCHAR))
+    token[0] = 0;
   ws = WinHttpWebSocketCompleteUpgrade(request, 0);
   if (!ws) {
     code = 0;
@@ -515,7 +564,7 @@ static DWORD connect_call(void) {
   WinHttpCloseHandle(request);
   request = NULL;
   if (!app.leave)
-    receive(ws, room);
+    receive(ws, room, token);
 done:
   if (ws)
     WinHttpCloseHandle(ws);

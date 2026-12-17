@@ -21,7 +21,7 @@ typedef struct {
   int local_port, probe, pattern, diagnostics;
   volatile LONG metrics[METRIC_COUNT];
   volatile LONG leave, online, mic, cam, epoch;
-  volatile LONG got_video, got_audio;
+  volatile LONG got_video, got_audio, direct, direct_video, direct_audio;
   BYTE jpeg[MAX_MEDIA];
   int pending;
 } App;

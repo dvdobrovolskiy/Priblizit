@@ -30,6 +30,10 @@ enum {
   RX_SEAT3,
   DECODED,
   RX_REPLACED,
+  DIRECT_TX,
+  DIRECT_RX,
+  RELAY_TX,
+  DIRECT_PEERS,
   METRIC_COUNT
 };
 enum { ID_BYTES = 16, REPORT_SIZE = 1 + ID_BYTES + 4 * METRIC_COUNT, LOG_LINE = 768 };
@@ -54,12 +58,14 @@ static inline void format_report(char line[LOG_LINE], long room, int seat,
            "receive_fps=%.1f paint_fps=%.1f rx_frames=%u,%u,%u,%u replaced=%u relay_drops=%u "
            "up_kbps=%.0f down_kbps=%.0f rtt_ms=%u max_gap_ms=%u cpu_ms=%u "
            "encode_us=%u decode_us=%u send_us=%u paint_us=%u camera_errors=%u "
-           "encode_errors=%u decode_errors=%u decoded=%u rx_replaced=%u\n",
+           "encode_errors=%u decode_errors=%u decoded=%u rx_replaced=%u direct_tx=%u direct_rx=%u "
+           "relay_tx=%u direct_peers=%u\n",
            utc, room, seat, client, v[ELAPSED_MS], v[CAPTURED] * rate, v[SENT] * rate,
            v[RECEIVED] * rate, v[PAINTS] * rate, v[RX_SEAT0], v[RX_SEAT1], v[RX_SEAT2], v[RX_SEAT3],
            v[REPLACED], relay_drops, v[TX_BYTES] * rate * .008, v[RX_BYTES] * rate * .008,
            v[RTT_MS], v[MAX_GAP_MS], v[CPU_MS], v[ENCODE_US] / (v[CAPTURED] ? v[CAPTURED] : 1),
            v[DECODE_US] / (v[DECODED] ? v[DECODED] : 1), v[SEND_US] / (v[SENT] ? v[SENT] : 1),
            v[PAINT_US] / (v[PAINTS] ? v[PAINTS] : 1), v[CAMERA_ERRORS], v[ENCODE_ERRORS],
-           v[DECODE_ERRORS], v[DECODED], v[RX_REPLACED]);
+           v[DECODE_ERRORS], v[DECODED], v[RX_REPLACED], v[DIRECT_TX], v[DIRECT_RX], v[RELAY_TX],
+           v[DIRECT_PEERS]);
 }

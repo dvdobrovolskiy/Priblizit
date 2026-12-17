@@ -80,6 +80,10 @@ typedef struct {
   time_t last, second, last_report;
   unsigned dropped;
   unsigned char client_id[ID_BYTES];
+  char token[KEY_LEN + 1];
+  time_t bound, challenge_time;
+  unsigned char endpoint[ADDRESS_BYTES], lan[ADDRESS_BYTES], candidate[ADDRESS_BYTES],
+      challenge[CHALLENGE_BYTES];
   Room *room;
   unsigned char input[CAP], msg[CAP], out[QUEUE];
   char name[NAME_BYTES + 1];
@@ -160,6 +164,64 @@ static void message(Peer *p, int type, int seat, const void *payload, int n) {
   if (n)
     queue(p, payload, n);
 }
+static Socket rendezvous = BAD;
+
+static void offer(Peer *to, Peer *other, const unsigned char *key) {
+  unsigned char data[OFFER_BYTES] = {0};
+  memcpy(data, other->endpoint, ADDRESS_BYTES);
+  if (!memcmp(to->endpoint, other->endpoint, 4))
+    memcpy(data + ADDRESS_BYTES, other->lan, ADDRESS_BYTES);
+  memcpy(data + 2 * ADDRESS_BYTES, key, PAIR_KEY);
+  message(to, 'P', other->seat, data, sizeof data);
+}
+
+/* Only a named WebSocket participant can register. Confirm return reachability
+   before sharing a mapping. The server never forwards UDP payloads. */
+static void binding(time_t now) {
+  unsigned char data[BIND_BYTES + 1];
+  struct sockaddr_in from = {0};
+  socklen_t len = sizeof from;
+  int n = recvfrom(rendezvous, (char *)data, sizeof data, 0, (struct sockaddr *)&from, &len);
+  if (n != BIND_BYTES || memcmp(data, "PZ01", 4) || ntohs(from.sin_port) < 1024)
+    return;
+  unsigned char address[ADDRESS_BYTES];
+  memcpy(address, &from.sin_addr, 4);
+  memcpy(address + 4, &from.sin_port, 2);
+  for (Peer *p = peers; p < peers + CLIENTS; p++) {
+    if (!p->active || p->dead || !p->room || !p->name[0] || !p->token[0] ||
+        memcmp(p->token, data + 4, KEY_LEN))
+      continue;
+    if (p->bound && !memcmp(address, p->endpoint, ADDRESS_BYTES))
+      return;
+    if (!p->challenge_time || memcmp(p->candidate, address, ADDRESS_BYTES) ||
+        now - p->challenge_time > 5 ||
+        memcmp(data + BIND_BYTES - CHALLENGE_BYTES, p->challenge, CHALLENGE_BYTES)) {
+      if (p->challenge_time == now || (p->bound && now - p->bound < 5))
+        return;
+      p->challenge_time = now;
+      memcpy(p->candidate, address, ADDRESS_BYTES);
+      random_bytes(p->challenge, CHALLENGE_BYTES);
+      memcpy(data, "PZ02", 4);
+      memcpy(data + 4, p->challenge, CHALLENGE_BYTES);
+      sendto(rendezvous, (char *)data, 4 + CHALLENGE_BYTES, 0, (struct sockaddr *)&from, len);
+      return;
+    }
+    p->bound = now;
+    p->challenge_time = 0;
+    memcpy(p->endpoint, address, ADDRESS_BYTES);
+    memcpy(p->lan, data + 4 + KEY_LEN, ADDRESS_BYTES);
+    for (Peer *q = peers; q < peers + CLIENTS; q++) {
+      if (q == p || !q->active || q->dead || !q->bound || q->room != p->room)
+        continue;
+      unsigned char key[PAIR_KEY];
+      random_bytes(key, sizeof key);
+      offer(p, q, key);
+      offer(q, p, key);
+    }
+    return;
+  }
+}
+
 static void broadcast(Peer *p, int type, const void *data, int n) {
   for (Peer *q = peers; q < peers + CLIENTS; q++)
     if (q != p && q->room == p->room && q->active && !q->dead && q->name[0])
@@ -235,6 +297,12 @@ static void start_logger(void) {
 
 static void report(Peer *p, const unsigned char *data, int n) {
   time_t now = time(NULL);
+  unsigned char legacy[REPORT_SIZE] = {0};
+  if (n == 1 + ID_BYTES + 4 * DIRECT_TX) {
+    memcpy(legacy, data, n);
+    data = legacy;
+    n = REPORT_SIZE;
+  }
   if (n != REPORT_SIZE || data[0] != 1 || now - p->last_report < 4)
     return;
   if (p->last_report && memcmp(p->client_id, data + 1, ID_BYTES))
@@ -279,13 +347,29 @@ static void dispatch(Peer *p, unsigned char *m, int n) {
   } else if (!p->name[0]) {
     p->dead = 1;
     return;
+  } else if (type == 'S' && !n && p->token[0]) {
+    for (Peer *q = peers; q < peers + CLIENTS; q++)
+      if (q != p && q->room == p->room && q->active && !q->dead && q->name[0] && q->token[0])
+        message(q, 'S', p->seat, NULL, 0);
+    return;
+  } else if (type == 'v' || type == 'a') {
+    if (!p->token[0] || n < 1 || (type == 'v' && (n <= 5 || m[1] != 255 || m[2] != 216)) ||
+        (type == 'a' && n != PCM_BYTES + 1)) {
+      p->dead = 1;
+      return;
+    }
+    for (Peer *q = peers; q < peers + CLIENTS; q++)
+      if (q != p && q->room == p->room && q->active && !q->dead && q->name[0] &&
+          (m[0] & (1 << q->seat)))
+        message(q, type == 'v' ? 'V' : 'A', p->seat, m + 1, n - 1);
+    return;
   } else if (type == 'D') {
     report(p, m, n);
     return;
   } else if (type == 'H' && !n) {
     message(p, 'H', p->seat, NULL, 0);
     return;
-  } else if (!((type == 'V' && n > 4 && m[0] == 255 && m[1] == 216) ||
+  } else if (!((type == 'V' && n <= MAX_MEDIA && n > 4 && m[0] == 255 && m[1] == 216) ||
                (type == 'A' && n == PCM_BYTES) || (type == 'C' && !n))) {
     p->dead = 1;
     return;
@@ -310,7 +394,7 @@ static void frames(Peer *p) {
       while (bytes--)
         size = (size << 8) | b[i++];
     }
-    if (size > MAX_MEDIA + 1u - p->partial || (op >= 8 && (!fin || size > 125))) {
+    if (size > MAX_MEDIA + 2u - p->partial || (op >= 8 && (!fin || size > 125))) {
       p->dead = 1;
       return;
     }
@@ -772,7 +856,7 @@ invalid:
       p,
       "Invalid request. Use a short room name without HTML punctuation, or refresh the dashboard.");
 }
-static void upgrade(Peer *p, const char *key, const char *token) {
+static void upgrade(Peer *p, const char *key, const char *token, int direct) {
   if (!key || strlen(key) != 24 || !token || strncmp(token, "Bearer ", 7)) {
     reply(p, "401 Unauthorized", "");
     return;
@@ -808,10 +892,15 @@ static void upgrade(Peer *p, const char *key, const char *token) {
   }
   accept[27] = '=';
   accept[28] = 0;
+  char extra[80] = {0};
+  if (direct && rendezvous != BAD) {
+    issue(p->token);
+    snprintf(extra, sizeof extra, "X-Priblizit-P2P: %s\r\n", p->token);
+  }
   print(p,
         "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
-        "websocket\r\nSec-WebSocket-Accept: %s\r\nX-Priblizit-Stats-V1: %ld\r\n\r\n",
-        accept, r->id);
+        "websocket\r\nSec-WebSocket-Accept: %s\r\nX-Priblizit-Stats-V1: %ld\r\n%s\r\n",
+        accept, r->id, extra);
   p->seat = id;
   p->room = r;
   r->idle_until = 0;
@@ -855,7 +944,7 @@ static void http(Peer *p) {
     return;
   }
   char *key = NULL, *token = NULL;
-  int auth = 0, length = 0, ws = 0, cross_site = 0, create = 0;
+  int auth = 0, length = 0, ws = 0, cross_site = 0, create = 0, direct = 0;
   char host_cookie[64] = {0}, source[48];
   strcpy(source, p->source);
   while ((line = strtok(NULL, "\r\n"))) {
@@ -875,6 +964,8 @@ static void http(Peer *p) {
       p->dead = 1;
       return;
     }
+    if (!strcasecmp(line, "X-Priblizit-P2P") && !strcmp(v, "1"))
+      direct = 1;
     if (!strcasecmp(line, "X-Priblizit-Create") && !strcmp(v, "1"))
       create = 1;
     if (!strcasecmp(line, "Sec-WebSocket-Key"))
@@ -974,7 +1065,7 @@ static void http(Peer *p) {
              path + 1, size);
     reply(p, "200 OK", extra);
   } else if (!strcmp(path, "/call") && ws && p->inlen == hlen)
-    upgrade(p, key, token);
+    upgrade(p, key, token, direct);
   else
     reply(p, "404 Not Found", "");
   p->inlen = 0;
@@ -1124,6 +1215,15 @@ int server(int port, int external) {
   start_logger();
 #endif
   nonblock(listener);
+  rendezvous = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (rendezvous != BAD) {
+    addr.sin_port = htons(external ? DIRECT_PORT : port);
+    if (bind(rendezvous, (struct sockaddr *)&addr, sizeof addr)) {
+      closesocket(rendezvous);
+      rendezvous = BAD;
+    } else
+      nonblock(rendezvous);
+  }
   /* The desktop process also contains this server. Reserve its queues only
      when running in server mode. */
   peers = calloc(CLIENTS, sizeof *peers);
@@ -1136,7 +1236,7 @@ int server(int port, int external) {
   }
 #endif
   for (;;) {
-    struct pollfd fds[CLIENTS + 1] = {{listener, POLLIN, 0}};
+    struct pollfd fds[CLIENTS + 2] = {{listener, POLLIN, 0}};
     Peer *map[CLIENTS + 1];
     int count = 1;
     time_t now = time(NULL);
@@ -1154,7 +1254,9 @@ int server(int port, int external) {
         fds[count].events = (p->closing ? 0 : POLLIN) | (p->outlen ? POLLOUT : 0);
         map[count++] = p;
       }
-    int ready = poll(fds, count, 1000);
+    if (rendezvous != BAD)
+      fds[count] = (struct pollfd){rendezvous, POLLIN, 0};
+    int ready = poll(fds, count + (rendezvous != BAD), 1000);
     if (ready < 0) {
       if (again())
         continue;
@@ -1164,6 +1266,8 @@ int server(int port, int external) {
     for (int i = 1; i < count; i++)
       if (fds[i].revents && !map[i]->dead)
         io(map[i], fds[i].revents, now);
+    if (rendezvous != BAD && (fds[count].revents & POLLIN))
+      binding(now);
     if (fds[0].revents & POLLIN) {
       struct sockaddr_in remote = {0};
       socklen_t remote_len = sizeof remote;

@@ -81,6 +81,7 @@ void log_report(long room, int seat, DWORD ms, BYTE *packet) {
   packet[0] = 'D';
   packet[1] = 1;
   memcpy(packet + 2, client_id, sizeof client_id);
+  app.metrics[DIRECT_PEERS] = app.direct;
   app.metrics[CPU_MS] = (LONG)(cpu - previous_cpu);
   previous_cpu = cpu;
   app.metrics[ELAPSED_MS] = ms;

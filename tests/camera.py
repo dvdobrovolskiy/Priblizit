@@ -109,7 +109,8 @@ def run():
         time.sleep(.25)
         participant(3, key)
         gui.SendMessage(gui.GetDlgItem(windows[3], 5), wc.BM_CLICK, 0, 0)
-        time.sleep(11)
+        # Allow an entire report interval after the switch from relay to direct.
+        time.sleep(15.5)
         text = (Path(folder)/'db.video.log').read_text()
         assert key not in text and 'Camera test' not in text
         ids = set()
@@ -120,6 +121,9 @@ def run():
             ids.add(metrics['client'])
             assert metrics['decode_errors'] == metrics['camera_errors'] == '0'
             assert float(metrics['paint_fps']) > 10 and int(metrics['decoded']) > 100, metrics
+            if not os.getenv('PRIBLIZIT_RELAY_ONLY'):
+                assert metrics['direct_peers'] == '3' and metrics['relay_tx'] == '0', metrics
+                assert int(metrics['direct_tx']) and int(metrics['direct_rx'])
             assert sum(int(x) > 5 for x in metrics['rx_frames'].split(',')) == 3
             print(re.sub('client=\\w+ ', '', rows[-1]))
         assert len(ids) == 4

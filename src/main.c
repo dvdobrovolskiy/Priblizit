@@ -388,6 +388,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, LPWSTR cmd, int show) {
   CloseHandle(h);
   if (app.probe) {
     network(NULL);
+    if (getenv("PRIBLIZIT_REQUIRE_DIRECT") && (app.direct_video < 5 || app.direct_audio < 5))
+      return 6;
     return app.got_video >= 5 && app.got_audio >= 5 ? 0 : 5;
   }
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);

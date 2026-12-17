@@ -6,6 +6,7 @@ services:
     pull_policy: never
     restart: unless-stopped
     env_file: .env
+    ports: ["43879:43879/udp"]
     networks: [infra_net]
     read_only: true
     volumes:

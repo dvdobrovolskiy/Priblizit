@@ -12,5 +12,5 @@ ENV PRIBLIZIT_REGISTRATIONS=/data/registrations.dat
 COPY dist/Priblizit.exe /Priblizit.exe
 COPY dist/PriblizitSetup.exe /PriblizitSetup.exe
 USER 65534:65534
-EXPOSE 8080
+EXPOSE 8080 43879/udp
 ENTRYPOINT ["/server","8080","--proxy"]

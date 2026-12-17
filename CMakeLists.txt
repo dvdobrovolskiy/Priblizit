@@ -7,7 +7,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 if(WIN32)
     enable_language(RC)
     configure_file(src/app.rc.in app.rc @ONLY)
-    add_executable(Priblizit WIN32 src/main.c src/diagnostics.c src/ui.c src/client.c src/media.c src/grid.c src/server.c src/registration.c
+    add_executable(Priblizit WIN32 src/main.c src/direct.c src/diagnostics.c src/ui.c src/client.c src/media.c src/grid.c src/server.c src/registration.c
         "${CMAKE_CURRENT_BINARY_DIR}/app.rc")
     target_compile_definitions(Priblizit PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
     target_link_libraries(Priblizit PRIVATE winhttp mfreadwrite mfplat mf mfuuid windowscodecs
@@ -19,6 +19,7 @@ if(WIN32)
     add_executable(export_landing deploy/export.c)
 else()
     find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+    find_package(Threads REQUIRED)
     add_executable(Priblizit src/server.c src/registration.c)
     target_link_libraries(Priblizit PRIVATE OpenSSL::Crypto Threads::Threads)
 endif()

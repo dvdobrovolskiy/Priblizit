@@ -471,8 +471,13 @@ static void draw_call(HDC dc) {
     if (!ui.started)
       ui.started = GetTickCount64();
     unsigned secs = (unsigned)((GetTickCount64() - ui.started) / 1000);
-    swprintf(summary, 160, L"%u:%02u    /    %d of 4    /    %ls", secs / 60, secs % 60, total,
-             room);
+    int direct = app.direct;
+    const WCHAR *route = total == 1            ? L""
+                         : !direct             ? L"    /    Relay"
+                         : direct >= total - 1 ? L"    /    P2P"
+                                               : L"    /    Mixed";
+    swprintf(summary, 160, L"%u:%02u    /    %d of 4%ls    /    %ls", secs / 60, secs % 60, total,
+             route, room);
   } else
     wcscpy(summary, L"Connecting...");
   SIZE size;
